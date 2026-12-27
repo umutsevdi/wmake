@@ -1,5 +1,8 @@
 <a class="post-card" href="<wm-meta key='url' />">
   <div class="post-card-meta">
+    <wm-if cond="eq" type="page" key="draft" value="true">
+      <span class="draft-badge">Draft</span>
+    </wm-if>
     <wm-if cond="exist" type="page" key="date">
       <time><wm-meta key="date" /></time>
     </wm-if>

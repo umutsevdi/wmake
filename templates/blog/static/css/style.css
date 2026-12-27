@@ -227,6 +227,115 @@ h4 {
     padding: 0.05rem 0.55rem;
 }
 
+.draft-badge {
+    display: inline-block;
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: #b45309;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    border-radius: 999px;
+    padding: 0.05rem 0.55rem;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .draft-badge {
+        color: #fbbf24;
+    }
+}
+
+:root[data-theme="dark"] .draft-badge {
+    color: #fbbf24;
+}
+
+.wm-toc {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 0.9rem 1.15rem;
+    margin-bottom: 2rem;
+    font-size: 0.9rem;
+}
+
+.wm-toc ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+}
+
+.wm-toc li.wm-toc-h3 {
+    padding-left: 1rem;
+    font-size: 0.86rem;
+}
+
+.wm-toc a {
+    color: var(--muted);
+}
+
+.wm-toc a:hover {
+    color: var(--text);
+}
+
+.post-nav {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+    gap: 0.9rem;
+    margin-top: 3rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--border);
+}
+
+.post-nav:empty {
+    display: none;
+}
+
+.post-nav-link {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 0.85rem 1rem;
+}
+
+.post-nav-link:hover {
+    background: var(--surface-hover);
+    border-color: var(--muted);
+    text-decoration: none;
+}
+
+.post-nav-next {
+    text-align: right;
+}
+
+.post-nav-label {
+    font-size: 0.8rem;
+    color: var(--muted);
+}
+
+.post-nav-title {
+    font-weight: 600;
+    color: var(--text);
+}
+
+.pagination {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 2rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--border);
+    font-size: 0.92rem;
+}
+
+.pagination-info {
+    color: var(--muted);
+}
+
 .back-link {
     display: inline-block;
     font-size: 0.9rem;

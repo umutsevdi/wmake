@@ -7,6 +7,9 @@
     <header class="article-header">
       <h1><wm-meta key="title" /></h1>
       <div class="article-meta">
+        <wm-if cond="eq" type="page" key="draft" value="true">
+          <span class="draft-badge">Draft</span>
+        </wm-if>
         <wm-if cond="exist" type="page" key="date">
           <time><wm-meta key="date" /></time>
         </wm-if>
@@ -18,8 +21,23 @@
         </wm-if>
       </div>
     </header>
+    <wm-toc min="2" max="3" />
     <div class="prose">
       <wm-md />
     </div>
+    <nav class="post-nav">
+      <wm-if cond="exist" type="page" key="prev_url">
+        <a class="post-nav-link" href="<wm-meta key='prev_url' />">
+          <span class="post-nav-label">&larr; Previous</span>
+          <span class="post-nav-title"><wm-meta key="prev_title" /></span>
+        </a>
+      </wm-if>
+      <wm-if cond="exist" type="page" key="next_url">
+        <a class="post-nav-link post-nav-next" href="<wm-meta key='next_url' />">
+          <span class="post-nav-label">Next &rarr;</span>
+          <span class="post-nav-title"><wm-meta key="next_title" /></span>
+        </a>
+      </wm-if>
+    </nav>
   </article>
 </wm-comp>

@@ -2,12 +2,12 @@
 <rss version="2.0">
 <channel>
   <title>__WM_SITE_TITLE__</title>
-  <link>__WM_BASE_URL__</link>
+  <link><wm-getenv key="SITE_URL" default="__WM_BASE_URL__" /></link>
 <wm-iter src="blog" depth="1" accept="*.html" ignore="index.html" sort="-date">
   <item>
     <title><wm-meta key="title" /></title>
-    <link>__WM_BASE_URL__<wm-meta key="url" /></link>
-    <description><wm-meta key="desc" /></description>
+    <link><wm-getenv key="SITE_URL" default="__WM_BASE_URL__" /><wm-meta key="url" /></link>
+    <description><wm-meta key="desc" default="" /></description>
   </item>
 </wm-iter>
 </channel>

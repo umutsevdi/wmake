@@ -2,7 +2,6 @@
 
 #include "embedded_templates.h"
 
-#include <cctype>
 #include <cstddef>
 #include <expected>
 #include <filesystem>
@@ -20,25 +19,12 @@ namespace {
     std::string sanitize_package_name(const std::filesystem::path& dir)
     {
         std::error_code ec;
-        auto abs = std::filesystem::weakly_canonical(dir, ec);
-        std::string raw
-            = (!ec && !abs.filename().empty()) ? abs.filename().string() : "";
-
-        std::string out;
-        out.reserve(raw.size());
-        for (const unsigned char ch : raw) {
-            if (std::isalnum(ch) != 0) {
-                out.push_back(static_cast<char>(std::tolower(ch)));
-            } else if (ch == '-' || ch == '_' || ch == ' ') {
-                if (!out.empty() && out.back() != '-') {
-                    out.push_back('-');
-                }
-            }
+        const auto abs = std::filesystem::weakly_canonical(dir, ec);
+        if (ec || abs.filename().empty()) {
+            return "webmake-site";
         }
-        while (!out.empty() && out.back() == '-') {
-            out.pop_back();
-        }
-        return out.empty() ? "webmake-site" : out;
+        std::string slug = slugify(abs.filename().string());
+        return slug.empty() ? "webmake-site" : slug;
     }
 
     std::string strip_trailing_slash(std::string_view url)

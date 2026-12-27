@@ -14,7 +14,7 @@
   </header>
 
   <div class="flex flex-col gap-3">
-    <wm-iter sort="-date">
+    <wm-iter sort="-date" paginate="10">
       <wm-comp src="/blog/card.html" />
     </wm-iter>
   </div>
@@ -22,4 +22,20 @@
   <p id="post-filter-empty" class="hidden py-8 text-center text-sm text-zinc-500 dark:text-zinc-400">
     No matching posts found.
   </p>
+
+  <wm-if cond="neq" type="page" key="page_count" value="1">
+    <nav class="mt-8 flex items-center justify-between border-t border-zinc-200 pt-5 text-sm dark:border-zinc-800">
+      <div>
+        <wm-if cond="exist" type="page" key="prev_page_url">
+          <a href="<wm-meta key='prev_page_url' />" class="text-teal-700 hover:underline dark:text-teal-400">&larr; Newer</a>
+        </wm-if>
+      </div>
+      <span class="text-zinc-500 dark:text-zinc-400">Page <wm-meta key="page_num" /> of <wm-meta key="page_count" /></span>
+      <div>
+        <wm-if cond="exist" type="page" key="next_page_url">
+          <a href="<wm-meta key='next_page_url' />" class="text-teal-700 hover:underline dark:text-teal-400">Older &rarr;</a>
+        </wm-if>
+      </div>
+    </nav>
+  </wm-if>
 </wm-comp>

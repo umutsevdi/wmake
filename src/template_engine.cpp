@@ -228,10 +228,9 @@ namespace {
         return info;
     }
 
-    std::vector<TagAttribute> collect_attributes(
-        TSNode tag_node, std::string_view src)
+    template <typename Fn>
+    void for_each_attribute(TSNode tag_node, std::string_view src, Fn&& fn)
     {
-        std::vector<TagAttribute> attrs;
         const std::uint32_t count = ts_node_child_count(tag_node);
         for (std::uint32_t i = 0; i < count; ++i) {
             const TSNode child = ts_node_child(tag_node, i);
@@ -253,43 +252,37 @@ namespace {
                 }
             }
 
-            if (!found_name.empty()) {
-                attrs.push_back(TagAttribute { found_name, found_val });
+            if (!found_name.empty() && !fn(found_name, found_val)) {
+                return;
             }
         }
+    }
+
+    std::vector<TagAttribute> collect_attributes(
+        TSNode tag_node, std::string_view src)
+    {
+        std::vector<TagAttribute> attrs;
+        for_each_attribute(
+            tag_node, src, [&](std::string_view name, std::string_view val) {
+                attrs.push_back(TagAttribute { name, val });
+                return true;
+            });
         return attrs;
     }
 
     std::optional<std::string_view> find_attribute(TSNode tag_node,
         std::string_view src, std::string_view attr_name) noexcept
     {
-        const std::uint32_t count = ts_node_child_count(tag_node);
-        for (std::uint32_t i = 0; i < count; ++i) {
-            const TSNode child = ts_node_child(tag_node, i);
-            if (std::string_view(ts_node_type(child)) != "attribute") {
-                continue;
-            }
-
-            std::string_view found_name;
-            std::string_view found_val;
-            const std::uint32_t attr_children = ts_node_child_count(child);
-            for (std::uint32_t j = 0; j < attr_children; ++j) {
-                const TSNode part                = ts_node_child(child, j);
-                const std::string_view part_type = ts_node_type(part);
-                if (part_type == "attribute_name") {
-                    found_name = node_text(part, src);
-                } else if (part_type == "quoted_attribute_value"
-                    || part_type == "attribute_value") {
-                    found_val = unquote(node_text(part, src));
+        std::optional<std::string_view> result;
+        for_each_attribute(tag_node, src,
+            [&](std::string_view name, std::string_view val) noexcept {
+                if (name == attr_name) {
+                    result = val;
+                    return false;
                 }
-            }
-
-            if (found_name == attr_name) {
-                return found_val;
-            }
-        }
-
-        return std::nullopt;
+                return true;
+            });
+        return result;
     }
 
     std::filesystem::path normalize_rel_dir(const std::filesystem::path& p)
@@ -1186,105 +1179,92 @@ std::expected<std::string, std::string> render_html_template(
             const TagInfo info = inspect_element(node, frame.source);
             const TagKind kind = classify_tag(info.name);
 
-            if (kind == TAG_MD) {
-                flush_verbatim(output, frame, start);
-                if (scopes[scope_id].active_doc != nullptr) {
-                    output.append(scopes[scope_id].active_doc->html);
-                }
-                frame.cursor = end;
-                continue;
-            }
-            if (kind == TAG_TOC) {
-                flush_verbatim(output, frame, start);
-                emit_toc(output, scopes[scope_id], info.open_tag, frame.source);
-                frame.cursor = end;
-                continue;
-            }
-            if (kind == TAG_META) {
-                flush_verbatim(output, frame, start);
-                emit_meta_lookup(output, scopes[scope_id], info.open_tag,
-                    frame.source, loc, ctx.escape_mode, ctx.warnings);
-                frame.cursor = end;
-                continue;
-            }
-            if (kind == TAG_GETENV) {
-                flush_verbatim(output, frame, start);
-                emit_env_lookup(output, info.open_tag, frame.source, loc,
-                    ctx.escape_mode, ctx.warnings);
-                frame.cursor = end;
-                continue;
-            }
-            if (kind == TAG_FETCH) {
+            if (kind != TAG_NONE && kind != TAG_ELSE && kind != TAG_SLOT) {
                 flush_verbatim(output, frame, start);
                 frame.cursor = end;
-                if (auto res = handle_fetch_tag(output, info, frame.source,
-                        frame.file_name, frame.base_line, scopes[scope_id],
-                        ctx);
-                    !res) {
-                    return std::unexpected(std::move(res.error()));
-                }
-                continue;
-            }
-            if (kind == TAG_IF) {
-                flush_verbatim(output, frame, start);
-                frame.cursor               = end;
-                const std::string fn       = frame.file_name;
-                const std::uint32_t bl     = frame.base_line;
-                const std::string src_copy = frame.source;
-                if (auto res = handle_if_tag(node, info, src_copy, fn, bl,
-                        scope_id, scopes, ctx, frames);
-                    !res) {
-                    return std::unexpected(std::move(res.error()));
-                }
-                continue;
-            }
-            if (kind == TAG_COMP_BODY) {
-                flush_verbatim(output, frame, start);
-                frame.cursor = end;
-                const auto slot_name
-                    = find_attribute(info.open_tag, frame.source, "name");
-                const std::size_t slot_scope = scopes[scope_id].slot_scope;
-                std::string slot_file        = scopes[scope_id].slot_file;
-                if (slot_name.has_value() && !slot_name->empty()) {
-                    const auto it = scopes[scope_id].named_slots.find(
-                        std::string(*slot_name));
-                    if (it != scopes[scope_id].named_slots.end()
-                        && !it->second.html.empty()) {
-                        std::string html_copy       = it->second.html;
-                        const std::uint32_t line_no = it->second.base_line;
-                        frames.push_back(make_frame(std::move(html_copy),
-                            slot_scope, std::move(slot_file), line_no));
+
+                switch (kind) {
+                case TAG_MD:
+                    if (scopes[scope_id].active_doc != nullptr) {
+                        output.append(scopes[scope_id].active_doc->html);
                     }
-                } else if (!scopes[scope_id].slot_html.empty()) {
-                    std::string slot_copy = scopes[scope_id].slot_html;
-                    const std::uint32_t slot_line
-                        = scopes[scope_id].slot_base_line;
-                    frames.push_back(make_frame(std::move(slot_copy),
-                        slot_scope, std::move(slot_file), slot_line));
+                    break;
+                case TAG_TOC:
+                    emit_toc(
+                        output, scopes[scope_id], info.open_tag, frame.source);
+                    break;
+                case TAG_META:
+                    emit_meta_lookup(output, scopes[scope_id], info.open_tag,
+                        frame.source, loc, ctx.escape_mode, ctx.warnings);
+                    break;
+                case TAG_GETENV:
+                    emit_env_lookup(output, info.open_tag, frame.source, loc,
+                        ctx.escape_mode, ctx.warnings);
+                    break;
+                case TAG_FETCH:
+                    if (auto res = handle_fetch_tag(output, info, frame.source,
+                            frame.file_name, frame.base_line, scopes[scope_id],
+                            ctx);
+                        !res) {
+                        return std::unexpected(std::move(res.error()));
+                    }
+                    break;
+                case TAG_COMP_BODY: {
+                    const auto slot_name
+                        = find_attribute(info.open_tag, frame.source, "name");
+                    const std::size_t slot_scope = scopes[scope_id].slot_scope;
+                    std::string slot_file        = scopes[scope_id].slot_file;
+                    if (slot_name.has_value() && !slot_name->empty()) {
+                        const auto it = scopes[scope_id].named_slots.find(
+                            std::string(*slot_name));
+                        if (it != scopes[scope_id].named_slots.end()
+                            && !it->second.html.empty()) {
+                            std::string html_copy       = it->second.html;
+                            const std::uint32_t line_no = it->second.base_line;
+                            frames.push_back(make_frame(std::move(html_copy),
+                                slot_scope, std::move(slot_file), line_no));
+                        }
+                    } else if (!scopes[scope_id].slot_html.empty()) {
+                        std::string slot_copy = scopes[scope_id].slot_html;
+                        const std::uint32_t slot_line
+                            = scopes[scope_id].slot_base_line;
+                        frames.push_back(make_frame(std::move(slot_copy),
+                            slot_scope, std::move(slot_file), slot_line));
+                    }
+                    break;
                 }
-                continue;
-            }
-            if (kind == TAG_COMP) {
-                flush_verbatim(output, frame, start);
-                frame.cursor               = end;
-                const std::string fn       = frame.file_name;
-                const std::uint32_t bl     = frame.base_line;
-                const std::string src_copy = frame.source;
-                if (auto res = handle_comp_tag(node, info, src_copy, fn, bl,
-                        scope_id, scopes, ctx, frames);
-                    !res) {
-                    return std::unexpected(std::move(res.error()));
+                case TAG_IF: {
+                    const std::string fn       = frame.file_name;
+                    const std::uint32_t bl     = frame.base_line;
+                    const std::string src_copy = frame.source;
+                    if (auto res = handle_if_tag(node, info, src_copy, fn, bl,
+                            scope_id, scopes, ctx, frames);
+                        !res) {
+                        return std::unexpected(std::move(res.error()));
+                    }
+                    break;
                 }
-                continue;
-            }
-            if (kind == TAG_ITER) {
-                flush_verbatim(output, frame, start);
-                frame.cursor               = end;
-                const std::string fn       = frame.file_name;
-                const std::uint32_t bl     = frame.base_line;
-                const std::string src_copy = frame.source;
-                handle_iter_tag(
-                    info, src_copy, fn, bl, scope_id, scopes, ctx, frames);
+                case TAG_COMP: {
+                    const std::string fn       = frame.file_name;
+                    const std::uint32_t bl     = frame.base_line;
+                    const std::string src_copy = frame.source;
+                    if (auto res = handle_comp_tag(node, info, src_copy, fn, bl,
+                            scope_id, scopes, ctx, frames);
+                        !res) {
+                        return std::unexpected(std::move(res.error()));
+                    }
+                    break;
+                }
+                case TAG_ITER: {
+                    const std::string fn       = frame.file_name;
+                    const std::uint32_t bl     = frame.base_line;
+                    const std::string src_copy = frame.source;
+                    handle_iter_tag(
+                        info, src_copy, fn, bl, scope_id, scopes, ctx, frames);
+                    break;
+                }
+                default: break;
+                }
                 continue;
             }
         }

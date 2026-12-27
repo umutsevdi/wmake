@@ -535,31 +535,50 @@ namespace {
         }
     }
 
-    void render_page_batch(ThreadPool& pool, const std::vector<PageFile>& pages,
-        const std::vector<MarkdownDoc>& docs, const ComponentMap& components,
-        const std::filesystem::path& input_dir,
-        const std::filesystem::path& output_dir, BuildDiagnostics& diag)
+    std::expected<void, std::string> wait_or_error(
+        ThreadPool& pool, BuildDiagnostics& diag)
     {
-        for (const PageFile& page : pages) {
-            const auto dst = output_dir / page.out_rel;
-            const EscapeMode mode
-                = escape_mode_for_ext(page.out_rel.extension().string());
-            pool.enqueue([&page, &docs, &components, &input_dir, dst, mode,
-                             &diag] {
+        pool.wait();
+        if (!diag.first_error.empty()) {
+            return std::unexpected(std::move(diag.first_error));
+        }
+        return { };
+    }
+
+    void enqueue_render_write(ThreadPool& pool,
+        const std::string& template_source, std::filesystem::path dst,
+        RenderContext ctx, BuildDiagnostics& diag, std::string note = { })
+    {
+        pool.enqueue(
+            [&template_source, dst = std::move(dst), ctx = std::move(ctx),
+                &diag, note = std::move(note)]() mutable {
                 std::vector<std::string> local_warnings;
-                const RenderContext ctx { docs, components, page.rel_dir,
-                    nullptr, &local_warnings, mode,
-                    "src/pages/" + page.rel_path.generic_string(), input_dir };
-                auto rendered = render_html_template(page.contents, ctx);
-                diag.record_warnings(local_warnings);
+                ctx.warnings  = &local_warnings;
+                auto rendered = render_html_template(template_source, ctx);
+                diag.record_warnings(local_warnings, note);
                 if (!rendered) {
-                    diag.record_error(std::move(rendered.error()));
+                    diag.record_error(std::move(rendered.error()) + note);
                     return;
                 }
                 if (auto res = write_file(dst, *rendered); !res) {
                     diag.record_error(std::move(res.error()));
                 }
             });
+    }
+
+    void render_page_batch(ThreadPool& pool, const std::vector<PageFile>& pages,
+        const std::vector<MarkdownDoc>& docs, const ComponentMap& components,
+        const std::filesystem::path& input_dir,
+        const std::filesystem::path& output_dir, BuildDiagnostics& diag)
+    {
+        for (const PageFile& page : pages) {
+            const EscapeMode mode
+                = escape_mode_for_ext(page.out_rel.extension().string());
+            const RenderContext ctx { docs, components, page.rel_dir, nullptr,
+                nullptr, mode, "src/pages/" + page.rel_path.generic_string(),
+                input_dir };
+            enqueue_render_write(
+                pool, page.contents, output_dir / page.out_rel, ctx, diag);
         }
     }
 
@@ -569,32 +588,15 @@ namespace {
         const std::filesystem::path& output_dir, BuildDiagnostics& diag)
     {
         for (const MarkdownDoc& doc : docs) {
-            const std::size_t tmpl_idx
-                = plan.each_by_dir.at(doc.rel_dir.generic_string());
-            const PageFile& tmpl = plan.each_templates[tmpl_idx];
-
-            auto out_rel = doc.rel_path;
+            const PageFile& tmpl = plan.each_templates[plan.each_by_dir.at(
+                doc.rel_dir.generic_string())];
+            auto out_rel         = doc.rel_path;
             out_rel.replace_extension(".html");
-            const auto dst = output_dir / out_rel;
-
-            pool.enqueue([&tmpl, &doc, &docs, &components, &input_dir, dst,
-                             &diag] {
-                std::vector<std::string> local_warnings;
-                const RenderContext ctx { docs, components, doc.rel_dir, &doc,
-                    &local_warnings, ESCAPE_HTML,
-                    "src/pages/" + tmpl.rel_path.generic_string(), input_dir };
-                auto rendered = render_html_template(tmpl.contents, ctx);
-                const std::string md_note
-                    = " (src/pages/" + doc.rel_path.generic_string() + ")";
-                diag.record_warnings(local_warnings, md_note);
-                if (!rendered) {
-                    diag.record_error(std::move(rendered.error()) + md_note);
-                    return;
-                }
-                if (auto res = write_file(dst, *rendered); !res) {
-                    diag.record_error(std::move(res.error()));
-                }
-            });
+            const RenderContext ctx { docs, components, doc.rel_dir, &doc,
+                nullptr, ESCAPE_HTML,
+                "src/pages/" + tmpl.rel_path.generic_string(), input_dir };
+            enqueue_render_write(pool, tmpl.contents, output_dir / out_rel, ctx,
+                diag, " (src/pages/" + doc.rel_path.generic_string() + ")");
         }
     }
 
@@ -800,23 +802,12 @@ namespace {
         const std::filesystem::path& output_dir, BuildDiagnostics& diag)
     {
         for (const DynamicPageJob& job : jobs) {
-            const auto dst = output_dir / job.out_rel;
-            pool.enqueue([&job, &docs, &components, &input_dir, dst, &diag] {
-                std::vector<std::string> local_warnings;
-                const RenderContext ctx { docs, components, job.tmpl->rel_dir,
-                    &job.page_meta, &local_warnings, ESCAPE_HTML,
-                    "src/pages/" + job.tmpl->rel_path.generic_string(),
-                    input_dir, job.pagination, job.tag_filter };
-                auto rendered = render_html_template(job.tmpl->contents, ctx);
-                diag.record_warnings(local_warnings);
-                if (!rendered) {
-                    diag.record_error(std::move(rendered.error()));
-                    return;
-                }
-                if (auto res = write_file(dst, *rendered); !res) {
-                    diag.record_error(std::move(res.error()));
-                }
-            });
+            const RenderContext ctx { docs, components, job.tmpl->rel_dir,
+                &job.page_meta, nullptr, ESCAPE_HTML,
+                "src/pages/" + job.tmpl->rel_path.generic_string(), input_dir,
+                job.pagination, job.tag_filter };
+            enqueue_render_write(
+                pool, job.tmpl->contents, output_dir / job.out_rel, ctx, diag);
         }
     }
 
@@ -1005,9 +996,8 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
         });
     }
 
-    pool.wait();
-    if (!diag.first_error.empty()) {
-        return std::unexpected(std::move(diag.first_error));
+    if (auto res = wait_or_error(pool, diag); !res) {
+        return std::unexpected(std::move(res.error()));
     }
 
     if (!options.include_drafts) {
@@ -1052,9 +1042,8 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
         const auto pre_sources = build_pre_sources(plan, docs);
         render_page_batch(pool, plan.pre_pages, pre_sources, components,
             options.input_dir, options.output_dir, diag);
-        pool.wait();
-        if (!diag.first_error.empty()) {
-            return std::unexpected(std::move(diag.first_error));
+        if (auto res = wait_or_error(pool, diag); !res) {
+            return std::unexpected(std::move(res.error()));
         }
     }
 
@@ -1066,9 +1055,8 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
         options.output_dir, diag);
     render_dynamic_jobs(pool, tag_jobs, docs, components, options.input_dir,
         options.output_dir, diag);
-    pool.wait();
-    if (!diag.first_error.empty()) {
-        return std::unexpected(std::move(diag.first_error));
+    if (auto res = wait_or_error(pool, diag); !res) {
+        return std::unexpected(std::move(res.error()));
     }
 
     if (!plan.post_pages.empty()) {
@@ -1076,9 +1064,8 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
             = build_post_artifacts(plan, docs, list_jobs, tag_jobs);
         render_page_batch(pool, plan.post_pages, post_artifacts, components,
             options.input_dir, options.output_dir, diag);
-        pool.wait();
-        if (!diag.first_error.empty()) {
-            return std::unexpected(std::move(diag.first_error));
+        if (auto res = wait_or_error(pool, diag); !res) {
+            return std::unexpected(std::move(res.error()));
         }
     }
 
