@@ -52,7 +52,23 @@ FetchContent_Declare(
     SYSTEM
 )
 
-FetchContent_MakeAvailable(cmark-gfm cli11 doctest)
+FetchContent_Declare(
+    tree-sitter
+    GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter.git
+    GIT_TAG v0.27.3
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR non_existent_subdir
+)
+
+FetchContent_Declare(
+    tree-sitter-html
+    GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter-html.git
+    GIT_TAG v0.23.2
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR non_existent_subdir
+)
+
+FetchContent_MakeAvailable(cmark-gfm cli11 doctest tree-sitter tree-sitter-html)
 
 include(${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake)
 
@@ -70,8 +86,25 @@ target_include_directories(webmake_cmark_gfm
         ${cmark-gfm_BINARY_DIR}/extensions
 )
 
+add_library(webmake_tree_sitter STATIC
+    ${tree-sitter_SOURCE_DIR}/lib/src/lib.c
+    ${tree-sitter-html_SOURCE_DIR}/src/parser.c
+    ${tree-sitter-html_SOURCE_DIR}/src/scanner.c
+)
+target_include_directories(webmake_tree_sitter
+    PRIVATE
+        ${tree-sitter_SOURCE_DIR}/lib/src
+        ${tree-sitter-html_SOURCE_DIR}/src
+    SYSTEM PUBLIC
+        ${tree-sitter_SOURCE_DIR}/lib/include
+)
+
 add_executable(webmake
     src/main.cpp
+    src/thread_pool.cpp
+    src/markdown.cpp
+    src/template_engine.cpp
+    src/site.cpp
 )
 
 target_include_directories(webmake
@@ -90,5 +123,6 @@ target_compile_options(webmake
 target_link_libraries(webmake
     PRIVATE
         webmake_cmark_gfm
+        webmake_tree_sitter
         CLI11::CLI11
 )

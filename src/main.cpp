@@ -1,22 +1,33 @@
-#include <cmark-gfm.h>
+#include "webmake.h"
+
 #include <CLI/CLI.hpp>
 
 #include <cstdlib>
-#include <memory>
 #include <print>
-#include <string_view>
 
 int main(int argc, char** argv)
 {
     CLI::App app { "webmake - Static site generator" };
+
+    wm::BuildOptions options;
+    app.add_option("-i,--input", options.input_dir, "Site root directory")
+        ->default_val(".");
+    app.add_option("-o,--output", options.output_dir, "Output directory")
+        ->default_val("out");
+    app.add_option("-j,--jobs", options.threads, "Worker thread count (0=auto)")
+        ->default_val(0);
+
     CLI11_PARSE(app, argc, argv);
 
-    constexpr std::string_view md = "# webmake";
-    auto free_cstr                = [](char* ptr) noexcept { std::free(ptr); };
-    std::unique_ptr<char, decltype(free_cstr)> html(
-        cmark_markdown_to_html(md.data(), md.size(), CMARK_OPT_DEFAULT),
-        free_cstr);
+    const auto result = wm::build_site(options);
+    if (!result) {
+        std::println(stderr, "error: {}", result.error());
+        return EXIT_FAILURE;
+    }
 
-    std::println("{}", html.get());
-    return 0;
+    std::println(
+        "built site -> {} ({} static, {} pages, {} md pages, {} lists)",
+        options.output_dir.string(), result->static_files,
+        result->regular_pages, result->each_pages, result->list_pages);
+    return EXIT_SUCCESS;
 }

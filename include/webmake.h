@@ -1,0 +1,151 @@
+#pragma once
+
+#include <condition_variable>
+#include <cstddef>
+#include <expected>
+#include <filesystem>
+#include <functional>
+#include <mutex>
+#include <queue>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace wm {
+
+struct FrontmatterResult {
+    std::unordered_map<std::string, std::string> meta;
+    std::string_view body;
+};
+
+struct MarkdownDoc {
+    std::filesystem::path rel_path;
+    std::filesystem::path rel_dir;
+    std::string filename;
+    std::string slug;
+    std::string url;
+    std::unordered_map<std::string, std::string> meta;
+    std::string html;
+};
+
+struct RenderContext {
+    const std::vector<MarkdownDoc>& docs;
+    std::filesystem::path current_dir;
+    const MarkdownDoc* active_doc = nullptr;
+};
+
+struct BuildOptions {
+    std::filesystem::path input_dir  = ".";
+    std::filesystem::path output_dir = "out";
+    std::size_t threads              = 0;
+};
+
+struct BuildStats {
+    std::size_t static_files  = 0;
+    std::size_t regular_pages = 0;
+    std::size_t each_pages    = 0;
+    std::size_t list_pages    = 0;
+};
+
+class ThreadPool {
+public:
+    explicit ThreadPool(std::size_t thread_count = 0);
+    ~ThreadPool();
+
+    ThreadPool(const ThreadPool&)            = delete;
+    ThreadPool& operator=(const ThreadPool&) = delete;
+    ThreadPool(ThreadPool&&)                 = delete;
+    ThreadPool& operator=(ThreadPool&&)      = delete;
+
+    void enqueue(std::move_only_function<void()> task);
+    void wait();
+
+private:
+    void worker_loop();
+
+    std::mutex m_mutex;
+    std::condition_variable m_cv;
+    std::condition_variable m_done_cv;
+    std::queue<std::move_only_function<void()>> m_tasks;
+    std::size_t m_pending = 0;
+    bool m_stopping       = false;
+    std::vector<std::jthread> m_workers;
+};
+
+constexpr bool glob_match(
+    std::string_view pattern, std::string_view text) noexcept
+{
+    std::size_t p      = 0;
+    std::size_t t      = 0;
+    std::size_t star_p = std::string_view::npos;
+    std::size_t star_t = 0;
+
+    while (t < text.size()) {
+        if (p < pattern.size()
+            && (pattern[p] == '?' || pattern[p] == text[t])) {
+            ++p;
+            ++t;
+        } else if (p < pattern.size() && pattern[p] == '*') {
+            star_p = p++;
+            star_t = t;
+        } else if (star_p != std::string_view::npos) {
+            p = star_p + 1;
+            t = ++star_t;
+        } else {
+            return false;
+        }
+    }
+
+    while (p < pattern.size() && pattern[p] == '*') {
+        ++p;
+    }
+
+    return p == pattern.size();
+}
+
+constexpr bool glob_match_any(
+    std::string_view patterns, std::string_view text) noexcept
+{
+    while (!patterns.empty()) {
+        const std::size_t comma = patterns.find(',');
+        std::string_view part   = comma == std::string_view::npos
+            ? patterns
+            : patterns.substr(0, comma);
+
+        while (!part.empty() && (part.front() == ' ' || part.front() == '\t')) {
+            part.remove_prefix(1);
+        }
+        while (!part.empty() && (part.back() == ' ' || part.back() == '\t')) {
+            part.remove_suffix(1);
+        }
+
+        if (!part.empty() && glob_match(part, text)) {
+            return true;
+        }
+
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        patterns.remove_prefix(comma + 1);
+    }
+
+    return false;
+}
+
+[[nodiscard]] FrontmatterResult parse_frontmatter(std::string_view raw);
+
+[[nodiscard]] std::string render_markdown(std::string_view body);
+
+[[nodiscard]] std::expected<MarkdownDoc, std::string> load_markdown_doc(
+    const std::filesystem::path& abs_path,
+    const std::filesystem::path& pages_root);
+
+[[nodiscard]] std::string render_html_template(
+    std::string_view html, const RenderContext& ctx);
+
+[[nodiscard]] std::expected<BuildStats, std::string> build_site(
+    const BuildOptions& options);
+
+} // namespace wm
