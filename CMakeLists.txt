@@ -1,0 +1,94 @@
+cmake_minimum_required(VERSION 3.25)
+
+project(
+    webmake
+    VERSION 0.1.0
+    LANGUAGES C CXX
+)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+    set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+endif()
+
+include(FetchContent)
+include(CTest)
+
+set(CMARK_TESTS OFF CACHE BOOL "" FORCE)
+set(CMARK_SHARED OFF CACHE BOOL "" FORCE)
+set(CMARK_STATIC ON CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+    cmark-gfm
+    GIT_REPOSITORY https://github.com/github/cmark-gfm.git
+    GIT_TAG 0.29.0.gfm.14
+    GIT_SHALLOW TRUE
+    SYSTEM
+)
+
+set(CLI11_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(CLI11_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(CLI11_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+    cli11
+    GIT_REPOSITORY https://github.com/CLIUtils/CLI11.git
+    GIT_TAG v2.7.2
+    GIT_SHALLOW TRUE
+    SYSTEM
+)
+
+set(DOCTEST_WITH_TESTS OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+    doctest
+    GIT_REPOSITORY https://github.com/doctest/doctest.git
+    GIT_TAG v2.5.3
+    GIT_SHALLOW TRUE
+    SYSTEM
+)
+
+FetchContent_MakeAvailable(cmark-gfm cli11 doctest)
+
+include(${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake)
+
+add_library(webmake_cmark_gfm INTERFACE)
+target_link_libraries(webmake_cmark_gfm
+    INTERFACE
+        libcmark-gfm-extensions_static
+        libcmark-gfm_static
+)
+target_include_directories(webmake_cmark_gfm
+    SYSTEM INTERFACE
+        ${cmark-gfm_SOURCE_DIR}/src
+        ${cmark-gfm_SOURCE_DIR}/extensions
+        ${cmark-gfm_BINARY_DIR}/src
+        ${cmark-gfm_BINARY_DIR}/extensions
+)
+
+add_executable(webmake
+    src/main.cpp
+)
+
+target_include_directories(webmake
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_compile_features(webmake PRIVATE cxx_std_23)
+
+target_compile_options(webmake
+    PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
+)
+
+target_link_libraries(webmake
+    PRIVATE
+        webmake_cmark_gfm
+        CLI11::CLI11
+)
