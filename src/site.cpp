@@ -27,6 +27,12 @@ namespace {
         std::string contents;
     };
 
+    struct CompFile {
+        std::filesystem::path abs_path;
+        std::string key;
+        std::string contents;
+    };
+
     struct MdFileEntry {
         std::filesystem::path abs_path;
         std::filesystem::path rel_dir;
@@ -103,6 +109,7 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
     std::error_code ec;
     const auto pages_dir  = options.input_dir / "pages";
     const auto static_dir = options.input_dir / "static";
+    const auto comp_dir   = options.input_dir / "comp";
 
     if (!std::filesystem::exists(pages_dir, ec)
         || !std::filesystem::is_directory(pages_dir, ec)) {
@@ -150,6 +157,26 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
                     record_error(std::move(res.error()));
                 }
             });
+        }
+    }
+
+    std::vector<CompFile> comp_files;
+    if (std::filesystem::exists(comp_dir, ec)
+        && std::filesystem::is_directory(comp_dir, ec)) {
+        for (const auto& entry :
+            std::filesystem::recursive_directory_iterator(comp_dir, ec)) {
+            if (!entry.is_regular_file()
+                || entry.path().extension() != ".html") {
+                continue;
+            }
+            const auto rel
+                = std::filesystem::relative(entry.path(), comp_dir, ec);
+            if (ec) {
+                return std::unexpected("Failed to resolve component path: "
+                    + entry.path().string());
+            }
+            comp_files.push_back(
+                CompFile { entry.path(), rel.generic_string(), { } });
         }
     }
 
@@ -232,6 +259,17 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
         }
     };
 
+    for (CompFile& comp : comp_files) {
+        pool.enqueue([&comp, &record_error] {
+            auto content = read_text_file(comp.abs_path);
+            if (!content) {
+                record_error(std::move(content.error()));
+                return;
+            }
+            comp.contents = std::move(*content);
+        });
+    }
+
     enqueue_load_pages(regular_pages);
     enqueue_load_pages(each_templates);
     enqueue_load_pages(list_templates);
@@ -252,21 +290,32 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
         return std::unexpected(std::move(first_error));
     }
 
+    ComponentMap components;
+    components.reserve(comp_files.size());
+    for (CompFile& comp : comp_files) {
+        components.emplace(std::move(comp.key), std::move(comp.contents));
+    }
+
     std::ranges::sort(docs, [](const MarkdownDoc& a, const MarkdownDoc& b) {
         return a.rel_path.generic_string() < b.rel_path.generic_string();
     });
 
+    stats.components    = components.size();
     stats.regular_pages = regular_pages.size();
     stats.each_pages    = docs.size();
     stats.list_pages    = list_templates.size();
 
     for (const PageFile& page : regular_pages) {
         const auto dst = options.output_dir / page.rel_path;
-        pool.enqueue([&page, &docs, dst, &record_error] {
-            const RenderContext ctx { docs, page.rel_dir, nullptr };
-            const std::string rendered
-                = render_html_template(page.contents, ctx);
-            if (auto res = write_text_file(dst, rendered); !res) {
+        pool.enqueue([&page, &docs, &components, dst, &record_error] {
+            const RenderContext ctx { docs, components, page.rel_dir, nullptr };
+            auto rendered = render_html_template(page.contents, ctx);
+            if (!rendered) {
+                record_error(page.rel_path.generic_string() + ": "
+                    + std::move(rendered.error()));
+                return;
+            }
+            if (auto res = write_text_file(dst, *rendered); !res) {
                 record_error(std::move(res.error()));
             }
         });
@@ -281,11 +330,15 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
         out_rel.replace_extension(".html");
         const auto dst = options.output_dir / out_rel;
 
-        pool.enqueue([&tmpl, &doc, &docs, dst, &record_error] {
-            const RenderContext ctx { docs, doc.rel_dir, &doc };
-            const std::string rendered
-                = render_html_template(tmpl.contents, ctx);
-            if (auto res = write_text_file(dst, rendered); !res) {
+        pool.enqueue([&tmpl, &doc, &docs, &components, dst, &record_error] {
+            const RenderContext ctx { docs, components, doc.rel_dir, &doc };
+            auto rendered = render_html_template(tmpl.contents, ctx);
+            if (!rendered) {
+                record_error(doc.rel_path.generic_string() + ": "
+                    + std::move(rendered.error()));
+                return;
+            }
+            if (auto res = write_text_file(dst, *rendered); !res) {
                 record_error(std::move(res.error()));
             }
         });
@@ -296,11 +349,15 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
             ? options.output_dir / "index.html"
             : options.output_dir / page.rel_dir / "index.html";
 
-        pool.enqueue([&page, &docs, dst, &record_error] {
-            const RenderContext ctx { docs, page.rel_dir, nullptr };
-            const std::string rendered
-                = render_html_template(page.contents, ctx);
-            if (auto res = write_text_file(dst, rendered); !res) {
+        pool.enqueue([&page, &docs, &components, dst, &record_error] {
+            const RenderContext ctx { docs, components, page.rel_dir, nullptr };
+            auto rendered = render_html_template(page.contents, ctx);
+            if (!rendered) {
+                record_error(page.rel_path.generic_string() + ": "
+                    + std::move(rendered.error()));
+                return;
+            }
+            if (auto res = write_text_file(dst, *rendered); !res) {
                 record_error(std::move(res.error()));
             }
         });

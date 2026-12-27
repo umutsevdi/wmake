@@ -6,12 +6,14 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -28,6 +30,9 @@ namespace {
         TAG_MD,
         TAG_MD_META,
         TAG_ITER,
+        TAG_COMP,
+        TAG_COMP_META,
+        TAG_CONTENT,
     };
 
     constexpr std::string_view WEBMAKE_TAG_PREFIX = "<webmake-";
@@ -42,6 +47,15 @@ namespace {
         }
         if (name == "webmake-iter") {
             return TAG_ITER;
+        }
+        if (name == "webmake-comp") {
+            return TAG_COMP;
+        }
+        if (name == "webmake-comp-meta") {
+            return TAG_COMP_META;
+        }
+        if (name == "webmake-content") {
+            return TAG_CONTENT;
         }
         return TAG_NONE;
     }
@@ -94,6 +108,11 @@ namespace {
         std::optional<TSNode> close_tag = std::nullopt;
     };
 
+    struct TagAttribute {
+        std::string_view name;
+        std::string_view value;
+    };
+
     TagInfo inspect_element(TSNode element, std::string_view src) noexcept
     {
         TagInfo info;
@@ -126,6 +145,38 @@ namespace {
         }
 
         return info;
+    }
+
+    std::vector<TagAttribute> collect_attributes(
+        TSNode tag_node, std::string_view src)
+    {
+        std::vector<TagAttribute> attrs;
+        const std::uint32_t count = ts_node_child_count(tag_node);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const TSNode child = ts_node_child(tag_node, i);
+            if (std::string_view(ts_node_type(child)) != "attribute") {
+                continue;
+            }
+
+            std::string_view found_name;
+            std::string_view found_val;
+            const std::uint32_t attr_children = ts_node_child_count(child);
+            for (std::uint32_t j = 0; j < attr_children; ++j) {
+                const TSNode part                = ts_node_child(child, j);
+                const std::string_view part_type = ts_node_type(part);
+                if (part_type == "attribute_name") {
+                    found_name = node_text(part, src);
+                } else if (part_type == "quoted_attribute_value"
+                    || part_type == "attribute_value") {
+                    found_val = unquote(node_text(part, src));
+                }
+            }
+
+            if (!found_name.empty()) {
+                attrs.push_back(TagAttribute { found_name, found_val });
+            }
+        }
+        return attrs;
     }
 
     std::optional<std::string_view> find_attribute(TSNode tag_node,
@@ -170,6 +221,54 @@ namespace {
             norm = norm.parent_path();
         }
         return norm.empty() ? std::filesystem::path(".") : norm;
+    }
+
+    std::optional<std::string> normalize_comp_key(std::string_view raw)
+    {
+        while (!raw.empty() && raw.front() == '/') {
+            raw.remove_prefix(1);
+        }
+        if (raw.empty()) {
+            return std::nullopt;
+        }
+
+        const auto norm = std::filesystem::path(raw).lexically_normal();
+        for (const auto& part : norm) {
+            if (part == "..") {
+                return std::nullopt;
+            }
+        }
+
+        std::string key = norm.generic_string();
+        if (key.empty() || key == ".") {
+            return std::nullopt;
+        }
+        return key;
+    }
+
+    std::optional<std::pair<std::string, const std::string*>> resolve_component(
+        const ComponentMap& components, std::string_view raw_src)
+    {
+        const auto normalized = normalize_comp_key(raw_src);
+        if (!normalized.has_value()) {
+            return std::nullopt;
+        }
+
+        if (const auto it = components.find(*normalized);
+            it != components.end()) {
+            return std::make_pair(it->first, &it->second);
+        }
+
+        const std::filesystem::path p(*normalized);
+        if (!p.has_extension()) {
+            const std::string with_ext = *normalized + ".html";
+            if (const auto it = components.find(with_ext);
+                it != components.end()) {
+                return std::make_pair(it->first, &it->second);
+            }
+        }
+
+        return std::nullopt;
     }
 
     std::optional<std::size_t> relative_depth(
@@ -295,25 +394,108 @@ namespace {
         return matched;
     }
 
+    struct RenderScope {
+        std::filesystem::path current_dir;
+        const MarkdownDoc* active_doc = nullptr;
+        std::unordered_map<std::string, std::string> comp_meta;
+        std::string slot_html;
+        std::size_t slot_scope = 0;
+        std::vector<std::string> comp_stack;
+    };
+
+    void emit_meta_lookup(std::string& out,
+        const std::unordered_map<std::string, std::string>* map,
+        TSNode open_tag, std::string_view src)
+    {
+        const auto key      = find_attribute(open_tag, src, "key");
+        const auto fallback = find_attribute(open_tag, src, "default");
+        bool emitted        = false;
+        if (key.has_value() && map != nullptr) {
+            const auto it = map->find(std::string(*key));
+            if (it != map->end()) {
+                out.append(it->second);
+                emitted = true;
+            }
+        }
+        if (!emitted && fallback.has_value()) {
+            out.append(*fallback);
+        }
+    }
+
+    std::string expand_inline_meta(
+        std::string_view raw, const RenderScope& scope)
+    {
+        if (raw.find(WEBMAKE_TAG_PREFIX) == std::string_view::npos) {
+            return std::string(raw);
+        }
+
+        TSParser* parser = thread_html_parser();
+        std::unique_ptr<TSTree, TreeDeleter> tree(ts_parser_parse_string(parser,
+            nullptr, raw.data(), static_cast<std::uint32_t>(raw.size())));
+        if (!tree) {
+            return std::string(raw);
+        }
+
+        std::string out;
+        out.reserve(raw.size());
+
+        std::vector<TSNode> nodes;
+        nodes.push_back(ts_tree_root_node(tree.get()));
+        std::uint32_t cursor = 0;
+
+        while (!nodes.empty()) {
+            const TSNode node = nodes.back();
+            nodes.pop_back();
+
+            const std::uint32_t start   = ts_node_start_byte(node);
+            const std::uint32_t end     = ts_node_end_byte(node);
+            const std::string_view type = ts_node_type(node);
+
+            if (type == "element") {
+                const TagInfo info = inspect_element(node, raw);
+                const TagKind kind = classify_tag(info.name);
+                if (kind == TAG_MD_META || kind == TAG_COMP_META) {
+                    if (start > cursor) {
+                        out.append(raw.data() + cursor, start - cursor);
+                    }
+                    const auto* map = kind == TAG_MD_META
+                        ? (scope.active_doc != nullptr ? &scope.active_doc->meta
+                                                       : nullptr)
+                        : &scope.comp_meta;
+                    emit_meta_lookup(out, map, info.open_tag, raw);
+                    cursor = end;
+                    continue;
+                }
+            }
+
+            const std::uint32_t child_count = ts_node_child_count(node);
+            for (std::uint32_t i = child_count; i > 0; --i) {
+                nodes.push_back(ts_node_child(node, i - 1));
+            }
+        }
+
+        if (cursor < raw.size()) {
+            out.append(raw.data() + cursor, raw.size() - cursor);
+        }
+        return out;
+    }
+
     struct RenderFrame {
         std::string source;
         std::unique_ptr<TSTree, TreeDeleter> tree;
         std::vector<TSNode> nodes;
         std::uint32_t cursor = 0;
-        std::filesystem::path current_dir;
-        const MarkdownDoc* active_doc = nullptr;
-        char wrap_quote               = '\0';
+        std::size_t scope_id = 0;
+        char wrap_quote      = '\0';
     };
 
-    RenderFrame make_frame(std::string source,
-        std::filesystem::path current_dir, const MarkdownDoc* active_doc,
-        char wrap_quote = '\0')
+    RenderFrame make_frame(
+        std::string source, std::size_t scope_id, char wrap_quote = '\0')
     {
         RenderFrame frame;
-        frame.source      = std::move(source);
-        frame.current_dir = std::move(current_dir);
-        frame.active_doc  = active_doc;
-        frame.wrap_quote  = wrap_quote;
+        frame.source     = std::move(source);
+        frame.scope_id   = scope_id;
+        frame.wrap_quote = wrap_quote;
 
         TSParser* parser = thread_html_parser();
         frame.tree.reset(
@@ -328,15 +510,20 @@ namespace {
 
 } // namespace
 
-std::string render_html_template(
+std::expected<std::string, std::string> render_html_template(
     std::string_view html, const RenderContext& ctx)
 {
     std::string output;
     output.reserve(html.size());
 
+    std::vector<RenderScope> scopes;
+    RenderScope root_scope;
+    root_scope.current_dir = ctx.current_dir;
+    root_scope.active_doc  = ctx.active_doc;
+    scopes.push_back(std::move(root_scope));
+
     std::vector<RenderFrame> frames;
-    frames.push_back(
-        make_frame(std::string(html), ctx.current_dir, ctx.active_doc));
+    frames.push_back(make_frame(std::string(html), 0));
 
     while (!frames.empty()) {
         auto& frame = frames.back();
@@ -359,6 +546,7 @@ std::string render_html_template(
         const std::uint32_t start   = ts_node_start_byte(node);
         const std::uint32_t end     = ts_node_end_byte(node);
         const std::string_view type = ts_node_type(node);
+        const std::size_t scope_id  = frame.scope_id;
 
         if (type == "element") {
             const TagInfo info = inspect_element(node, frame.source);
@@ -369,8 +557,8 @@ std::string render_html_template(
                     output.append(frame.source.data() + frame.cursor,
                         start - frame.cursor);
                 }
-                if (frame.active_doc != nullptr) {
-                    output.append(frame.active_doc->html);
+                if (scopes[scope_id].active_doc != nullptr) {
+                    output.append(scopes[scope_id].active_doc->html);
                 }
                 frame.cursor = end;
                 continue;
@@ -381,23 +569,102 @@ std::string render_html_template(
                     output.append(frame.source.data() + frame.cursor,
                         start - frame.cursor);
                 }
-                const auto key
-                    = find_attribute(info.open_tag, frame.source, "key");
-                const auto fallback
-                    = find_attribute(info.open_tag, frame.source, "default");
-                bool emitted = false;
-                if (key.has_value() && frame.active_doc != nullptr) {
-                    const auto it
-                        = frame.active_doc->meta.find(std::string(*key));
-                    if (it != frame.active_doc->meta.end()) {
-                        output.append(it->second);
-                        emitted = true;
-                    }
+                const auto* map = scopes[scope_id].active_doc != nullptr
+                    ? &scopes[scope_id].active_doc->meta
+                    : nullptr;
+                emit_meta_lookup(output, map, info.open_tag, frame.source);
+                frame.cursor = end;
+                continue;
+            }
+
+            if (kind == TAG_COMP_META) {
+                if (start > frame.cursor) {
+                    output.append(frame.source.data() + frame.cursor,
+                        start - frame.cursor);
                 }
-                if (!emitted && fallback.has_value()) {
-                    output.append(*fallback);
+                emit_meta_lookup(output, &scopes[scope_id].comp_meta,
+                    info.open_tag, frame.source);
+                frame.cursor = end;
+                continue;
+            }
+
+            if (kind == TAG_CONTENT) {
+                if (start > frame.cursor) {
+                    output.append(frame.source.data() + frame.cursor,
+                        start - frame.cursor);
                 }
                 frame.cursor = end;
+
+                if (!scopes[scope_id].slot_html.empty()) {
+                    std::string slot_copy        = scopes[scope_id].slot_html;
+                    const std::size_t slot_scope = scopes[scope_id].slot_scope;
+                    frames.push_back(
+                        make_frame(std::move(slot_copy), slot_scope));
+                }
+                continue;
+            }
+
+            if (kind == TAG_COMP) {
+                if (start > frame.cursor) {
+                    output.append(frame.source.data() + frame.cursor,
+                        start - frame.cursor);
+                }
+                frame.cursor = end;
+
+                const auto src_attr
+                    = find_attribute(info.open_tag, frame.source, "src");
+                if (!src_attr.has_value() || src_attr->empty()) {
+                    return std::unexpected(
+                        "<webmake-comp> is missing required 'src' attribute");
+                }
+
+                const auto resolved
+                    = resolve_component(ctx.components, *src_attr);
+                if (!resolved.has_value()) {
+                    return std::unexpected(
+                        "Component not found: " + std::string(*src_attr));
+                }
+
+                const auto& [comp_key, comp_html] = *resolved;
+                const auto& parent_stack          = scopes[scope_id].comp_stack;
+                if (std::ranges::find(parent_stack, comp_key)
+                    != parent_stack.end()) {
+                    return std::unexpected(
+                        "Circular component inclusion detected: " + comp_key);
+                }
+
+                RenderScope child_scope;
+                child_scope.current_dir = scopes[scope_id].current_dir;
+                child_scope.active_doc  = scopes[scope_id].active_doc;
+                child_scope.slot_scope  = scope_id;
+                child_scope.comp_stack  = parent_stack;
+                child_scope.comp_stack.push_back(comp_key);
+
+                const auto attrs
+                    = collect_attributes(info.open_tag, frame.source);
+                for (const TagAttribute& attr : attrs) {
+                    if (attr.name == "src") {
+                        continue;
+                    }
+                    child_scope.comp_meta.emplace(std::string(attr.name),
+                        expand_inline_meta(attr.value, scopes[scope_id]));
+                }
+
+                if (info.close_tag.has_value()) {
+                    const std::uint32_t body_start
+                        = ts_node_end_byte(info.open_tag);
+                    const std::uint32_t body_end
+                        = ts_node_start_byte(*info.close_tag);
+                    if (body_end >= body_start) {
+                        child_scope.slot_html.assign(
+                            frame.source.data() + body_start,
+                            body_end - body_start);
+                    }
+                }
+
+                const std::size_t child_id = scopes.size();
+                scopes.push_back(std::move(child_scope));
+                frames.push_back(make_frame(*comp_html, child_id));
                 continue;
             }
 
@@ -418,12 +685,16 @@ std::string render_html_template(
                         const std::string body(frame.source.data() + body_start,
                             body_end - body_start);
                         const auto matched = select_iter_docs(ctx.docs,
-                            frame.current_dir, info.open_tag, frame.source);
-                        const auto cur_dir = frame.current_dir;
+                            scopes[scope_id].current_dir, info.open_tag,
+                            frame.source);
 
                         for (auto it = matched.rbegin(); it != matched.rend();
                             ++it) {
-                            frames.push_back(make_frame(body, cur_dir, *it));
+                            RenderScope iter_scope    = scopes[scope_id];
+                            iter_scope.active_doc     = *it;
+                            const std::size_t iter_id = scopes.size();
+                            scopes.push_back(std::move(iter_scope));
+                            frames.push_back(make_frame(body, iter_id));
                         }
                     }
                 }
@@ -443,12 +714,9 @@ std::string render_html_template(
 
                 const char quote = raw.front();
                 std::string inner(raw.substr(1, raw.size() - 2));
-                const auto cur_dir        = frame.current_dir;
-                const MarkdownDoc* active = frame.active_doc;
 
                 output.push_back(quote);
-                frames.push_back(
-                    make_frame(std::move(inner), cur_dir, active, quote));
+                frames.push_back(make_frame(std::move(inner), scope_id, quote));
                 continue;
             }
         }
@@ -462,10 +730,7 @@ std::string render_html_template(
                 }
                 frame.cursor = end;
 
-                std::string inner(raw);
-                const auto cur_dir        = frame.current_dir;
-                const MarkdownDoc* active = frame.active_doc;
-                frames.push_back(make_frame(std::move(inner), cur_dir, active));
+                frames.push_back(make_frame(std::string(raw), scope_id));
                 continue;
             }
         }

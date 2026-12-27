@@ -1,0 +1,231 @@
+#include "webmake.h"
+
+#include <doctest/doctest.h>
+
+#include <filesystem>
+#include <fstream>
+#include <ios>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+std::string read_all(const std::filesystem::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+void write_file(const std::filesystem::path& path, std::string_view text)
+{
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << text;
+}
+
+} // namespace
+
+TEST_CASE("constexpr glob_match handles wildcards and comma lists")
+{
+    static_assert(wm::glob_match("*.md", "post.md"));
+    static_assert(!wm::glob_match("*.md", "post.html"));
+    static_assert(wm::glob_match("draft-?.md", "draft-1.md"));
+    static_assert(wm::glob_match_any("*.xml, draft-*.md", "draft-foo.md"));
+    static_assert(!wm::glob_match_any("*.xml, draft-*.md", "post.md"));
+
+    CHECK(wm::glob_match("blog/*.md", "blog/post.md"));
+    CHECK_FALSE(wm::glob_match("blog/*.md", "notes/post.md"));
+}
+
+TEST_CASE("parse_frontmatter extracts arbitrary keys and body")
+{
+    const auto res = wm::parse_frontmatter("---\n"
+                                           "title: \"Hello World\"\n"
+                                           "desc: Simple intro\n"
+                                           "author: Umut\n"
+                                           "---\n"
+                                           "# Body\n");
+
+    CHECK(res.meta.at("title") == "Hello World");
+    CHECK(res.meta.at("desc") == "Simple intro");
+    CHECK(res.meta.at("author") == "Umut");
+    CHECK(res.body == "# Body\n");
+}
+
+TEST_CASE("components support args, slots, nesting, and md context")
+{
+    std::vector<wm::MarkdownDoc> docs;
+    wm::MarkdownDoc doc;
+    doc.rel_path = "blog/post.md";
+    doc.rel_dir  = "blog";
+    doc.filename = "post.md";
+    doc.slug     = "post";
+    doc.url      = "/blog/post.html";
+    doc.meta     = {
+        { "title", "Post Title" },
+        { "desc", "Post Desc" },
+        { "url", "/blog/post.html" },
+        { "slug", "post" },
+    };
+    doc.html = "<p>Body</p>";
+    docs.push_back(doc);
+
+    wm::ComponentMap comps = {
+        { "nav.html",
+            "<nav><webmake-comp-meta key=\"brand\" default=\"wm\" /></nav>" },
+        { "layout/base.html",
+            "<!DOCTYPE html><html><head>"
+            "<title><webmake-comp-meta key=\"title\" /></title>"
+            "<meta name=\"description\" content=\"<webmake-comp-meta "
+            "key='desc' />\">"
+            "</head><body>"
+            "<webmake-comp src=\"/nav.html\" brand=\"webmake\" />"
+            "<main><webmake-content /></main>"
+            "</body></html>" },
+    };
+
+    const std::string page = "<webmake-comp src=\"/layout/base.html\" "
+                             "title=\"<webmake-md-meta key='title' />\" "
+                             "desc=\"<webmake-md-meta key='desc' />\">"
+                             "<article><webmake-md /></article>"
+                             "</webmake-comp>";
+
+    const wm::RenderContext ctx { docs, comps, "blog", &docs[0] };
+    const auto rendered = wm::render_html_template(page, ctx);
+    REQUIRE(rendered.has_value());
+
+    CHECK(rendered->find("<title>Post Title</title>") != std::string::npos);
+    CHECK(rendered->find("content=\"Post Desc\"") != std::string::npos);
+    CHECK(rendered->find("<nav>webmake</nav>") != std::string::npos);
+    CHECK(rendered->find("<main><article><p>Body</p></article></main>")
+        != std::string::npos);
+}
+
+TEST_CASE("slot content preserves caller component meta scope")
+{
+    const std::vector<wm::MarkdownDoc> docs;
+    const wm::ComponentMap comps = {
+        { "outer.html",
+            "<webmake-comp src=\"/inner.html\" label=\"inner\">"
+            "<span class=\"from-outer\"><webmake-comp-meta key=\"label\" "
+            "/></span>"
+            "<webmake-content />"
+            "</webmake-comp>" },
+        { "inner.html",
+            "<div data-inner=\"<webmake-comp-meta key='label' "
+            "/>\"><webmake-content /></div>" },
+    };
+
+    const wm::RenderContext ctx { docs, comps, ".", nullptr };
+    const auto rendered
+        = wm::render_html_template("<webmake-comp src=\"/outer.html\" "
+                                   "label=\"outer\"><b>leaf</b></webmake-comp>",
+            ctx);
+    REQUIRE(rendered.has_value());
+
+    CHECK(*rendered
+        == "<div data-inner=\"inner\">"
+           "<span class=\"from-outer\">outer</span>"
+           "<b>leaf</b></div>");
+}
+
+TEST_CASE("component errors report missing files and circular includes")
+{
+    const std::vector<wm::MarkdownDoc> docs;
+    const wm::ComponentMap comps = {
+        { "a.html", "<webmake-comp src=\"/b.html\" />" },
+        { "b.html", "<webmake-comp src=\"/a.html\" />" },
+    };
+
+    const wm::RenderContext ctx { docs, comps, ".", nullptr };
+
+    const auto missing = wm::render_html_template(
+        "<webmake-comp src=\"/does-not-exist.html\" />", ctx);
+    CHECK_FALSE(missing.has_value());
+
+    const auto cycle
+        = wm::render_html_template("<webmake-comp src=\"/a.html\" />", ctx);
+    CHECK_FALSE(cycle.has_value());
+}
+
+TEST_CASE("build_site integrates static, comp, pages, [each], and [list]")
+{
+    const auto root
+        = std::filesystem::temp_directory_path() / "webmake_test_site_comp";
+    std::filesystem::remove_all(root);
+
+    const auto site = root / "site";
+    const auto out  = root / "out";
+
+    write_file(site / "static/css/main.css", "body{}");
+    write_file(site / "comp/base.html",
+        "<html><head><title><webmake-comp-meta key=\"title\" /></title></head>"
+        "<body><webmake-content /></body></html>");
+    write_file(site / "comp/card.html",
+        "<article><a href=\"<webmake-md-meta key='url' />\">"
+        "<webmake-md-meta key=\"title\" /></a></article>");
+
+    write_file(site / "pages/index.html",
+        "<webmake-comp src=\"/base.html\" title=\"Home\">"
+        "<webmake-iter src=\"blog\" depth=\"2\" sort=\"-date\">"
+        "<webmake-comp src=\"/card.html\" />"
+        "</webmake-iter>"
+        "</webmake-comp>");
+    write_file(site / "pages/blog/[each].html",
+        "<webmake-comp src=\"/base.html\" title=\"<webmake-md-meta key='title' "
+        "/>\">"
+        "<webmake-md />"
+        "</webmake-comp>");
+    write_file(site / "pages/blog/[list].html",
+        "<webmake-comp src=\"/base.html\" title=\"Blog\">"
+        "<webmake-iter ignore=\"draft-*.md\">"
+        "<webmake-comp src=\"/card.html\" />"
+        "</webmake-iter>"
+        "</webmake-comp>");
+    write_file(site / "pages/blog/p1.md",
+        "---\ntitle: First\ndate: 2026-01-01\n---\nHello **1**\n");
+    write_file(site / "pages/blog/draft-p2.md",
+        "---\ntitle: Draft\ndate: 2026-01-02\n---\nSecret\n");
+    write_file(site / "pages/blog/sub/[each].html", "<webmake-md />");
+    write_file(site / "pages/blog/sub/deep.md",
+        "---\ntitle: Deep\ndate: 2026-01-03\n---\nDeep body\n");
+
+    wm::BuildOptions opts;
+    opts.input_dir  = site;
+    opts.output_dir = out;
+
+    const auto stats = wm::build_site(opts);
+    REQUIRE(stats.has_value());
+    CHECK(stats->static_files == 1);
+    CHECK(stats->components == 2);
+    CHECK(stats->regular_pages == 1);
+    CHECK(stats->each_pages == 3);
+    CHECK(stats->list_pages == 1);
+
+    CHECK(read_all(out / "static/css/main.css") == "body{}");
+
+    const std::string home = read_all(out / "index.html");
+    const auto pos_deep    = home.find("/blog/sub/deep.html");
+    const auto pos_draft   = home.find("/blog/draft-p2.html");
+    const auto pos_p1      = home.find("/blog/p1.html");
+    REQUIRE(pos_deep != std::string::npos);
+    REQUIRE(pos_draft != std::string::npos);
+    REQUIRE(pos_p1 != std::string::npos);
+    CHECK(pos_deep < pos_draft);
+    CHECK(pos_draft < pos_p1);
+
+    const std::string blog_list = read_all(out / "blog/index.html");
+    CHECK(blog_list.find("/blog/p1.html") != std::string::npos);
+    CHECK(blog_list.find("draft-p2.html") == std::string::npos);
+    CHECK(blog_list.find("deep.html") == std::string::npos);
+
+    const std::string post1 = read_all(out / "blog/p1.html");
+    CHECK(post1.find("<title>First</title>") != std::string::npos);
+    CHECK(post1.find("<strong>1</strong>") != std::string::npos);
+
+    std::filesystem::remove_all(root);
+}

@@ -15,6 +15,8 @@
 
 namespace wm {
 
+using ComponentMap = std::unordered_map<std::string, std::string>;
+
 struct FrontmatterResult {
     std::unordered_map<std::string, std::string> meta;
     std::string_view body;
@@ -32,6 +34,7 @@ struct MarkdownDoc {
 
 struct RenderContext {
     const std::vector<MarkdownDoc>& docs;
+    const ComponentMap& components;
     std::filesystem::path current_dir;
     const MarkdownDoc* active_doc = nullptr;
 };
@@ -44,6 +47,7 @@ struct BuildOptions {
 
 struct BuildStats {
     std::size_t static_files  = 0;
+    std::size_t components    = 0;
     std::size_t regular_pages = 0;
     std::size_t each_pages    = 0;
     std::size_t list_pages    = 0;
@@ -142,7 +146,7 @@ constexpr bool glob_match_any(
     const std::filesystem::path& abs_path,
     const std::filesystem::path& pages_root);
 
-[[nodiscard]] std::string render_html_template(
+[[nodiscard]] std::expected<std::string, std::string> render_html_template(
     std::string_view html, const RenderContext& ctx);
 
 [[nodiscard]] std::expected<BuildStats, std::string> build_site(

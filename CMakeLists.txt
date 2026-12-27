@@ -99,17 +99,34 @@ target_include_directories(webmake_tree_sitter
         ${tree-sitter_SOURCE_DIR}/lib/include
 )
 
-add_executable(webmake
-    src/main.cpp
+add_library(webmake_lib STATIC
     src/thread_pool.cpp
     src/markdown.cpp
     src/template_engine.cpp
     src/site.cpp
 )
 
-target_include_directories(webmake
-    PRIVATE
+target_include_directories(webmake_lib
+    PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+
+target_compile_features(webmake_lib PUBLIC cxx_std_23)
+
+target_compile_options(webmake_lib
+    PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4>
+)
+
+target_link_libraries(webmake_lib
+    PRIVATE
+        webmake_cmark_gfm
+        webmake_tree_sitter
+)
+
+add_executable(webmake
+    src/main.cpp
 )
 
 target_compile_features(webmake PRIVATE cxx_std_23)
@@ -122,7 +139,28 @@ target_compile_options(webmake
 
 target_link_libraries(webmake
     PRIVATE
-        webmake_cmark_gfm
-        webmake_tree_sitter
+        webmake_lib
         CLI11::CLI11
 )
+
+if(BUILD_TESTING)
+    add_executable(webmake_tests
+        tests/test_webmake.cpp
+    )
+
+    target_compile_features(webmake_tests PRIVATE cxx_std_23)
+
+    target_compile_options(webmake_tests
+        PRIVATE
+            $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>
+            $<$<CXX_COMPILER_ID:MSVC>:/W4>
+    )
+
+    target_link_libraries(webmake_tests
+        PRIVATE
+            webmake_lib
+            doctest::doctest_with_main
+    )
+
+    doctest_discover_tests(webmake_tests)
+endif()
