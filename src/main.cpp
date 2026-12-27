@@ -2,11 +2,22 @@
 
 #include <CLI/CLI.hpp>
 
+#include <csignal>
 #include <cstdlib>
-#include <print>
+#include <format>
+#include <stop_token>
 #include <string>
 
 namespace {
+
+std::stop_source* g_serve_stop = nullptr;
+
+void handle_shutdown_signal(int)
+{
+    if (g_serve_stop != nullptr) {
+        g_serve_stop->request_stop();
+    }
+}
 
 void add_build_options(CLI::App* cmd, wm::BuildOptions& options, bool& skip_npm)
 {
@@ -34,6 +45,23 @@ int main(int argc, char** argv)
 
     auto* build_cmd = app.add_subcommand("build", "Build the static site");
     add_build_options(build_cmd, build_options, skip_npm);
+
+    wm::ServeOptions serve_options;
+    bool serve_skip_npm = false;
+    bool disable_reload = false;
+    auto* serve_cmd     = app.add_subcommand(
+        "serve", "Watch files, rebuild on change, and serve locally");
+    add_build_options(serve_cmd, serve_options.build, serve_skip_npm);
+    serve_cmd->add_option("--host", serve_options.host, "Bind address")
+        ->default_val("127.0.0.1");
+    serve_cmd->add_option("-p,--port", serve_options.port, "HTTP port")
+        ->default_val(8080);
+    serve_cmd
+        ->add_option(
+            "--poll", serve_options.poll_ms, "Watch poll interval (ms)")
+        ->default_val(200);
+    serve_cmd->add_flag(
+        "--no-reload", disable_reload, "Disable live browser reload");
 
     wm::InitOptions init_options;
     std::string tmpl_name = "blog";
@@ -67,40 +95,70 @@ int main(int argc, char** argv)
 
         if (!non_interactive && wm::is_interactive_tty()) {
             if (!wm::run_init_wizard(init_options)) {
-                std::println("init cancelled.");
+                wm::print_warning("init cancelled");
                 return EXIT_SUCCESS;
             }
         }
 
         const auto res = wm::init_project(init_options);
         if (!res) {
-            std::println(stderr, "error: {}", res.error());
+            wm::print_error(res.error());
             return EXIT_FAILURE;
         }
 
-        std::println("initialized {} ({} files created{}{})",
+        wm::print_ok(std::format("initialized {} ({} files created{}{})",
             init_options.target_dir.string(), res->files_created,
             res->git_initialized ? ", git init" : "",
-            res->npm_installed ? ", npm install" : "");
+            res->npm_installed ? ", npm install" : ""));
+        return EXIT_SUCCESS;
+    }
+
+    if (serve_cmd->parsed()) {
+        serve_options.build.run_npm = !serve_skip_npm;
+        serve_options.live_reload   = !disable_reload;
+
+        if (wm::is_interactive_tty()) {
+            const auto res = wm::run_serve_ui(serve_options);
+            if (!res) {
+                wm::print_error(res.error());
+                return EXIT_FAILURE;
+            }
+            return EXIT_SUCCESS;
+        }
+
+        std::stop_source stop_src;
+        g_serve_stop = &stop_src;
+        std::signal(SIGINT, handle_shutdown_signal);
+#ifndef _WIN32
+        std::signal(SIGTERM, handle_shutdown_signal);
+#endif
+
+        const auto res = wm::serve_site(serve_options, stop_src.get_token());
+        g_serve_stop   = nullptr;
+        if (!res) {
+            wm::print_error(res.error());
+            return EXIT_FAILURE;
+        }
         return EXIT_SUCCESS;
     }
 
     build_options.run_npm = !skip_npm;
     const auto result     = wm::build_site(build_options);
     if (!result) {
-        std::println(stderr, "error: {}", result.error());
+        wm::print_error(result.error());
         return EXIT_FAILURE;
     }
 
     for (const std::string& warning : result->warnings) {
-        std::println(stderr, "warning: {}", warning);
+        wm::print_warning(warning);
     }
 
-    std::println("built site -> {} ({} static, {} comps, {} pre, {} pages, "
-                 "{} md pages, {} lists, {} post, {} pruned)",
-        build_options.output_dir.string(), result->static_files,
-        result->components, result->pre_pages, result->regular_pages,
-        result->each_pages, result->list_pages, result->post_pages,
-        result->pruned_files);
+    wm::print_ok(
+        std::format("built site -> {} ({} static, {} comps, {} pre, {} pages, "
+                    "{} md pages, {} lists, {} post, {} pruned)",
+            build_options.output_dir.string(), result->static_files,
+            result->components, result->pre_pages, result->regular_pages,
+            result->each_pages, result->list_pages, result->post_pages,
+            result->pruned_files));
     return EXIT_SUCCESS;
 }

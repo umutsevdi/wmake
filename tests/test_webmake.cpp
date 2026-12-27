@@ -1,14 +1,21 @@
 #include "webmake.h"
 
 #include <doctest/doctest.h>
+#include <httplib.h>
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <mutex>
 #include <sstream>
+#include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -657,4 +664,141 @@ TEST_CASE(
     CHECK(read_all(out / "from-post.txt") == "post");
 
     std::filesystem::remove_all(root);
+}
+
+TEST_CASE("serve_site serves pages, injects live reload, and rebuilds on edit")
+{
+    const auto root
+        = std::filesystem::temp_directory_path() / "webmake_test_serve";
+    std::filesystem::remove_all(root);
+
+    const auto site = root / "site";
+    const auto out  = root / "out";
+
+    write_file(site / "static/app.css", "body{color:black}");
+    write_file(
+        site / "pages/index.html", "<html><body><h1>V1</h1></body></html>");
+    write_file(
+        site / "pages/blog/[each].html", "<html><body><wm-md /></body></html>");
+    write_file(site / "pages/blog/post.md", "---\ntitle: P\n---\nInitial\n");
+
+    std::mutex ready_mu;
+    std::condition_variable ready_cv;
+    int bound_port = 0;
+
+    wm::ServeOptions opts;
+    opts.build.input_dir  = site;
+    opts.build.output_dir = out;
+    opts.host             = "127.0.0.1";
+    opts.port             = 0;
+    opts.poll_ms          = 50;
+    opts.live_reload      = true;
+    opts.on_listening     = [&](int port) {
+        {
+            std::scoped_lock lock(ready_mu);
+            bound_port = port;
+        }
+        ready_cv.notify_all();
+    };
+
+    std::stop_source stop_src;
+    std::expected<void, std::string> serve_result;
+    std::jthread server_thread(
+        [&] { serve_result = wm::serve_site(opts, stop_src.get_token()); });
+
+    {
+        std::unique_lock lock(ready_mu);
+        REQUIRE(ready_cv.wait_for(
+            lock, std::chrono::seconds(5), [&] { return bound_port > 0; }));
+    }
+
+    httplib::Client cli("127.0.0.1", bound_port);
+    cli.set_connection_timeout(2, 0);
+    cli.set_read_timeout(2, 0);
+
+    auto r1 = cli.Get("/");
+    REQUIRE(r1);
+    CHECK(r1->status == 200);
+    CHECK(r1->body.find("<h1>V1</h1>") != std::string::npos);
+    CHECK(r1->body.find("/__wm_reload") != std::string::npos);
+    CHECK(
+        read_all(out / "index.html").find("/__wm_reload") == std::string::npos);
+
+    auto r_css = cli.Get("/static/app.css");
+    REQUIRE(r_css);
+    CHECK(r_css->status == 200);
+    CHECK(r_css->body == "body{color:black}");
+
+    auto r_404 = cli.Get("/missing.html");
+    REQUIRE(r_404);
+    CHECK(r_404->status == 404);
+
+    write_file(site / "pages/blog/post.md", "---\ntitle: P\n---\nUpdated!\n");
+
+    bool updated = false;
+    for (int attempt = 0; attempt < 40; ++attempt) {
+        auto rp = cli.Get("/blog/post.html");
+        if (rp && rp->status == 200
+            && rp->body.find("Updated!") != std::string::npos) {
+            updated = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    CHECK(updated);
+
+    write_file(site / "pages/index.html",
+        "<html><body><wm-comp src=\"/missing.html\" /></body></html>");
+
+    bool overlaid = false;
+    for (int attempt = 0; attempt < 40; ++attempt) {
+        auto r_err = cli.Get("/");
+        if (r_err && r_err->status == 200
+            && r_err->body.find("<h1>V1</h1>") != std::string::npos
+            && r_err->body.find("Component not found") != std::string::npos) {
+            overlaid = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    CHECK(overlaid);
+
+    stop_src.request_stop();
+    server_thread.join();
+    CHECK(serve_result.has_value());
+
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("template errors and warnings include file:line:col locations")
+{
+    const std::vector<wm::MarkdownDoc> docs;
+    const wm::ComponentMap comps = {
+        { "broken.html", "<div>\n  <wm-comp src=\"/nope.html\" />\n</div>\n" },
+        { "warn.html", "<p>\n  <wm-meta key=\"missing_k\" />\n</p>\n" },
+    };
+
+    std::vector<std::string> warnings;
+    const wm::RenderContext ctx { docs, comps, ".", nullptr, &warnings,
+        wm::ESCAPE_HTML, "pages/index.html" };
+
+    const auto err_in_page = wm::render_html_template(
+        "<html>\n<body>\n  <wm-if cond=\"bad\" type=\"env\" "
+        "key=\"X\">x</wm-if>\n</body>\n</html>",
+        ctx);
+    REQUIRE_FALSE(err_in_page.has_value());
+    CHECK(
+        err_in_page.error().find("pages/index.html:3:3:") != std::string::npos);
+
+    const auto err_in_comp
+        = wm::render_html_template("<wm-comp src=\"/broken.html\" />", ctx);
+    REQUIRE_FALSE(err_in_comp.has_value());
+    CHECK(
+        err_in_comp.error().find("comp/broken.html:2:3:") != std::string::npos);
+
+    const auto warn_in_comp
+        = wm::render_html_template("<wm-comp src=\"/warn.html\" />", ctx);
+    REQUIRE(warn_in_comp.has_value());
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("comp/warn.html:2:3:") != std::string::npos);
 }

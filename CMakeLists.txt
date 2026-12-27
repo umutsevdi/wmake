@@ -90,7 +90,23 @@ FetchContent_Declare(
     SYSTEM
 )
 
-FetchContent_MakeAvailable(cmark-gfm cli11 doctest tree-sitter tree-sitter-html ftxui)
+set(HTTPLIB_REQUIRE_OPENSSL OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_USE_OPENSSL_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_USE_ZLIB_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_USE_BROTLI_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_USE_ZSTD_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_TEST OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_INSTALL OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+    httplib
+    GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
+    GIT_TAG v0.73.0
+    GIT_SHALLOW TRUE
+    SYSTEM
+)
+
+FetchContent_MakeAvailable(cmark-gfm cli11 doctest tree-sitter tree-sitter-html ftxui httplib)
 
 include(${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake)
 
@@ -127,6 +143,7 @@ add_library(webmake_lib STATIC
     src/markdown.cpp
     src/template_engine.cpp
     src/site.cpp
+    src/serve.cpp
     src/init.cpp
 )
 
@@ -139,6 +156,7 @@ target_compile_features(webmake_lib PUBLIC cxx_std_23)
 
 target_compile_definitions(webmake_lib
     PUBLIC
+        WEBMAKE_VERSION="${PROJECT_VERSION}"
         $<$<BOOL:${WIN32}>:NOMINMAX WIN32_LEAN_AND_MEAN>
 )
 
@@ -152,11 +170,13 @@ target_link_libraries(webmake_lib
     PRIVATE
         webmake_cmark_gfm
         webmake_tree_sitter
+        httplib::httplib
 )
 
 add_executable(webmake
     src/main.cpp
     src/init_ui.cpp
+    src/serve_ui.cpp
 )
 
 target_compile_features(webmake PRIVATE cxx_std_23)
@@ -192,6 +212,7 @@ if(BUILD_TESTING)
     target_link_libraries(webmake_tests
         PRIVATE
             webmake_lib
+            httplib::httplib
             doctest::doctest_with_main
     )
 

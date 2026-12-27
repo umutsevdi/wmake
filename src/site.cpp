@@ -79,16 +79,18 @@ namespace {
             }
         }
 
-        void record_warnings(const std::filesystem::path& source_rel,
-            std::vector<std::string>& local)
+        void record_warnings(
+            std::vector<std::string>& local, std::string_view suffix = "")
         {
             if (local.empty()) {
                 return;
             }
-            const std::string prefix = source_rel.generic_string() + ": ";
             std::scoped_lock lock(mutex);
             for (std::string& w : local) {
-                warnings.push_back(prefix + std::move(w));
+                if (!suffix.empty()) {
+                    w.append(suffix);
+                }
+                warnings.push_back(std::move(w));
             }
         }
     };
@@ -531,12 +533,12 @@ namespace {
             pool.enqueue([&page, &docs, &components, dst, mode, &diag] {
                 std::vector<std::string> local_warnings;
                 const RenderContext ctx { docs, components, page.rel_dir,
-                    nullptr, &local_warnings, mode };
+                    nullptr, &local_warnings, mode,
+                    "pages/" + page.rel_path.generic_string() };
                 auto rendered = render_html_template(page.contents, ctx);
-                diag.record_warnings(page.rel_path, local_warnings);
+                diag.record_warnings(local_warnings);
                 if (!rendered) {
-                    diag.record_error(page.rel_path.generic_string() + ": "
-                        + std::move(rendered.error()));
+                    diag.record_error(std::move(rendered.error()));
                     return;
                 }
                 if (auto res = write_file(dst, *rendered); !res) {
@@ -562,12 +564,14 @@ namespace {
             pool.enqueue([&tmpl, &doc, &docs, &components, dst, &diag] {
                 std::vector<std::string> local_warnings;
                 const RenderContext ctx { docs, components, doc.rel_dir, &doc,
-                    &local_warnings, ESCAPE_HTML };
+                    &local_warnings, ESCAPE_HTML,
+                    "pages/" + tmpl.rel_path.generic_string() };
                 auto rendered = render_html_template(tmpl.contents, ctx);
-                diag.record_warnings(doc.rel_path, local_warnings);
+                const std::string md_note
+                    = " (pages/" + doc.rel_path.generic_string() + ")";
+                diag.record_warnings(local_warnings, md_note);
                 if (!rendered) {
-                    diag.record_error(doc.rel_path.generic_string() + ": "
-                        + std::move(rendered.error()));
+                    diag.record_error(std::move(rendered.error()) + md_note);
                     return;
                 }
                 if (auto res = write_file(dst, *rendered); !res) {

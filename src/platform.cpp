@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <cwchar>
+#include <mutex>
 #else
 #ifdef __APPLE__
 #include <crt_externs.h>
@@ -21,6 +22,7 @@
 #include <fstream>
 #include <ios>
 #include <optional>
+#include <print>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -118,6 +120,59 @@ bool is_interactive_tty() noexcept
 #else
     return (isatty(STDIN_FILENO) != 0) && (isatty(STDOUT_FILENO) != 0);
 #endif
+}
+
+namespace {
+
+    bool stream_is_tty(bool is_err) noexcept
+    {
+#ifdef _WIN32
+        static std::once_flag vt_once;
+        std::call_once(vt_once, [] {
+            for (const DWORD id : { STD_OUTPUT_HANDLE, STD_ERROR_HANDLE }) {
+                HANDLE h   = GetStdHandle(id);
+                DWORD mode = 0;
+                if (h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode)) {
+                    SetConsoleMode(
+                        h, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+                }
+            }
+        });
+        return _isatty(_fileno(is_err ? stderr : stdout)) != 0;
+#else
+        return isatty(is_err ? STDERR_FILENO : STDOUT_FILENO) != 0;
+#endif
+    }
+
+} // namespace
+
+void print_error(std::string_view message)
+{
+    if (stream_is_tty(true)) {
+        std::println(
+            stderr, "\033[1;31merror:\033[0m \033[31m{}\033[0m", message);
+    } else {
+        std::println(stderr, "error: {}", message);
+    }
+}
+
+void print_warning(std::string_view message)
+{
+    if (stream_is_tty(true)) {
+        std::println(
+            stderr, "\033[1;33mwarning:\033[0m \033[33m{}\033[0m", message);
+    } else {
+        std::println(stderr, "warning: {}", message);
+    }
+}
+
+void print_ok(std::string_view message)
+{
+    if (stream_is_tty(false)) {
+        std::println("\033[32m✓\033[0m {}", message);
+    } else {
+        std::println("{}", message);
+    }
 }
 
 #ifdef _WIN32

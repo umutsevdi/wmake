@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <queue>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -48,6 +49,7 @@ struct RenderContext {
     const MarkdownDoc* active_doc      = nullptr;
     std::vector<std::string>* warnings = nullptr;
     EscapeMode escape_mode             = ESCAPE_HTML;
+    std::string source_name            = "";
 };
 
 struct BuildOptions {
@@ -88,6 +90,34 @@ struct InitResult {
     std::size_t files_created = 0;
     bool git_initialized      = false;
     bool npm_installed        = false;
+};
+
+struct ServeBuildReport {
+    std::uint64_t build_number = 0;
+    std::int64_t elapsed_ms    = 0;
+    bool ok                    = true;
+    BuildStats stats;
+    std::string error;
+};
+
+struct ServeRequestReport {
+    std::string method;
+    std::string path;
+    int status = 200;
+};
+
+struct ServeOptions {
+    BuildOptions build;
+    std::string host                                            = "127.0.0.1";
+    std::uint16_t port                                          = 8080;
+    std::size_t poll_ms                                         = 200;
+    bool live_reload                                            = true;
+    bool quiet                                                  = false;
+    std::function<void(int)> on_listening                       = { };
+    std::function<void()> on_build_start                        = { };
+    std::function<void(const ServeBuildReport&)> on_build_done  = { };
+    std::function<void(const ServeRequestReport&)> on_request   = { };
+    std::function<void(std::function<void()>)> on_trigger_ready = { };
 };
 
 class ThreadPool {
@@ -188,6 +218,10 @@ constexpr bool glob_match_any(
 
 [[nodiscard]] bool is_interactive_tty() noexcept;
 
+void print_error(std::string_view message);
+void print_warning(std::string_view message);
+void print_ok(std::string_view message);
+
 [[nodiscard]] std::expected<void, std::string> run_command(
     const std::filesystem::path& cwd, const std::vector<std::string>& args,
     const EnvList& env = { });
@@ -206,9 +240,15 @@ constexpr bool glob_match_any(
 [[nodiscard]] std::expected<BuildStats, std::string> build_site(
     const BuildOptions& options);
 
+[[nodiscard]] std::expected<void, std::string> serve_site(
+    const ServeOptions& options, const std::stop_token& stop = { });
+
 [[nodiscard]] std::expected<InitResult, std::string> init_project(
     const InitOptions& options);
 
 [[nodiscard]] bool run_init_wizard(InitOptions& options);
+
+[[nodiscard]] std::expected<void, std::string> run_serve_ui(
+    const ServeOptions& options);
 
 } // namespace wm
