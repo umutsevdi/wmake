@@ -1,0 +1,16 @@
+<wm-comp src="/base.html" title="Tags - __WM_SITE_TITLE__" desc="Browse posts by tag">
+  <header class="mb-8">
+    <h1 class="text-3xl font-bold tracking-tight text-zinc-950 dark:text-white">Tags</h1>
+    <p class="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
+      Browse all topics on __WM_SITE_TITLE__.
+    </p>
+  </header>
+  <div class="flex flex-wrap gap-2">
+    <wm-iter type="tags" scope="site" sort="-tag_count">
+      <a href="<wm-meta key='tag_url' />" class="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-3.5 py-1.5 text-sm font-medium text-zinc-700 transition hover:border-zinc-400 hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:text-white">
+        <span>#<wm-meta key="tag" /></span>
+        <span class="text-xs text-zinc-400 dark:text-zinc-500">(<wm-meta key="tag_count" />)</span>
+      </a>
+    </wm-iter>
+  </div>
+</wm-comp>

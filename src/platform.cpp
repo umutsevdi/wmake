@@ -1,4 +1,4 @@
-#include "webmake.h"
+#include "wmake.h"
 
 #include <httplib.h>
 
@@ -149,6 +149,14 @@ namespace {
     }
 
 } // namespace
+
+std::string format_brand()
+{
+    if (stream_is_tty(false)) {
+        return "\033[2;4mw\033[0;1;4mM\033[0;1make\033[0m";
+    }
+    return "wMake";
+}
 
 void print_error(std::string_view message)
 {

@@ -1,4 +1,4 @@
-#include "webmake.h"
+#include "wmake.h"
 
 #include "embedded_templates.h"
 
@@ -21,10 +21,10 @@ namespace {
         std::error_code ec;
         const auto abs = std::filesystem::weakly_canonical(dir, ec);
         if (ec || abs.filename().empty()) {
-            return "webmake-site";
+            return "wmake-site";
         }
         std::string slug = slugify(abs.filename().string());
-        return slug.empty() ? "webmake-site" : slug;
+        return slug.empty() ? "wmake-site" : slug;
     }
 
     std::string strip_trailing_slash(std::string_view url)

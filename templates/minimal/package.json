@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "build": "webmake build"
+    "build": "wmake build"
   },
   "devDependencies": {}
 }

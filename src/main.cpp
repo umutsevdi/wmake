@@ -1,4 +1,4 @@
-#include "webmake.h"
+#include "wmake.h"
 
 #include <CLI/CLI.hpp>
 
@@ -39,9 +39,10 @@ void add_build_options(CLI::App* cmd, wm::BuildOptions& options, bool& skip_npm)
 
 int main(int argc, char** argv)
 {
-    CLI::App app { "webmake - Static site generator" };
-    app.set_version_flag(
-        "-v,--version", "webmake " WEBMAKE_VERSION " (Umut Sevdi)");
+    CLI::App app { wm::format_brand()
+        + " v" WMAKE_VERSION " - Static site generator" };
+    app.set_version_flag("-v,--version",
+        wm::format_brand() + " v" WMAKE_VERSION " (Umut Sevdi)");
     app.require_subcommand(0, 1);
 
     wm::BuildOptions build_options;

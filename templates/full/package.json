@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "webmake build",
-    "dev": "webmake serve",
+    "build": "wmake build",
+    "dev": "wmake serve",
     "typecheck": "tsc --noEmit",
-    "webmake:post": "node scripts/build-assets.mjs"
+    "wmake:post": "node scripts/build-assets.mjs"
   },
   "devDependencies": {
     "@tailwindcss/cli": "^4.1.0",

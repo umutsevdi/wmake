@@ -1,4 +1,4 @@
-#include "webmake.h"
+#include "wmake.h"
 
 #include <algorithm>
 #include <cctype>
@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -140,14 +141,15 @@ namespace {
         return PHASE_MAIN;
     }
 
-    MarkdownDoc make_file_artifact(const std::filesystem::path& rel_path)
+    MarkdownDoc make_file_artifact(const std::filesystem::path& logical_rel,
+        const std::filesystem::path& out_rel)
     {
         MarkdownDoc doc;
-        doc.rel_path = rel_path;
-        doc.rel_dir  = normalize_dir(rel_path.parent_path());
-        doc.filename = rel_path.filename().string();
-        doc.slug     = rel_path.stem().string();
-        doc.url      = "/" + rel_path.generic_string();
+        doc.rel_path = logical_rel;
+        doc.rel_dir  = normalize_dir(logical_rel.parent_path());
+        doc.filename = logical_rel.filename().string();
+        doc.slug     = logical_rel.stem().string();
+        doc.url      = clean_out_url(out_rel);
         doc.meta.emplace("url", doc.url);
         doc.meta.emplace("slug", doc.slug);
         return doc;
@@ -287,9 +289,9 @@ namespace {
                         info.has_deps = true;
                     }
                     if (is_scripts) {
-                        if (key == "webmake:pre") {
+                        if (key == "wmake:pre") {
                             info.has_pre_script = true;
-                        } else if (key == "webmake:post") {
+                        } else if (key == "wmake:post") {
                             info.has_post_script = true;
                         }
                     }
@@ -335,11 +337,11 @@ namespace {
         }
 
         if (info.has_pre_script) {
-            if (auto res = run_command(options.input_dir,
-                    { "npm", "run", "webmake:pre" }, hook_env);
+            if (auto res = run_command(
+                    options.input_dir, { "npm", "run", "wmake:pre" }, hook_env);
                 !res) {
                 return std::unexpected(
-                    "webmake:pre script failed: " + std::move(res.error()));
+                    "wmake:pre script failed: " + std::move(res.error()));
             }
         }
 
@@ -420,9 +422,10 @@ namespace {
                         + rel.generic_string());
                 }
                 const std::string out_name = std::string(stripped_stem) + ext;
-                const auto out_rel         = rel_dir == "."
+                const auto logical_out     = rel_dir == "."
                     ? std::filesystem::path(out_name)
                     : rel_dir / out_name;
+                const auto out_rel         = clean_html_out_rel(logical_out);
 
                 PageFile pf { entry.path(), rel, rel_dir, out_rel, { } };
                 if (phase == PHASE_PRE) {
@@ -453,8 +456,8 @@ namespace {
                     if (filename == "index.html") {
                         plan.dirs_with_index.insert(dir_key);
                     }
-                    plan.regular_pages.push_back(
-                        PageFile { entry.path(), rel, rel_dir, rel, { } });
+                    plan.regular_pages.push_back(PageFile { entry.path(), rel,
+                        rel_dir, clean_html_out_rel(rel), { } });
                 }
             } else if (ext == ".md") {
                 plan.md_entries.push_back(
@@ -469,18 +472,28 @@ namespace {
     {
         for (const std::string& dir_key : plan.dirs_with_list) {
             if (plan.dirs_with_index.contains(dir_key)) {
+                const std::string loc
+                    = dir_key.empty() ? "src/pages/" : "src/pages/" + dir_key;
                 return std::unexpected(
-                    "Directory contains both index.html and [list].html: "
-                    + dir_key);
+                    std::format("Route conflict in {}: cannot have both "
+                                "'index.html' and '[list].html' because both "
+                                "write to the same index page.\n  hint: Remove "
+                                "either index.html or [list].html.",
+                        loc));
             }
         }
 
         for (const MdFileEntry& md : plan.md_entries) {
             const std::string dir_key = md.rel_dir.generic_string();
             if (!plan.each_by_dir.contains(dir_key)) {
+                const std::string loc
+                    = dir_key.empty() ? "src/pages" : "src/pages/" + dir_key;
                 return std::unexpected(
-                    "Markdown file has no [each].html in directory '" + dir_key
-                    + "': " + md.abs_path.string());
+                    std::format("Markdown file '{}' has no '[each].html' "
+                                "template in {}.\n  hint: Create "
+                                "{}/[each].html to render Markdown files in "
+                                "this folder.",
+                        md.abs_path.string(), loc, loc));
             }
         }
 
@@ -488,7 +501,10 @@ namespace {
             -> std::expected<void, std::string> {
             const std::string key = out_rel.generic_string();
             if (!plan.expected_outputs.insert(key).second) {
-                return std::unexpected("Duplicate output path: " + key);
+                return std::unexpected(
+                    std::format("Duplicate output path '{}': two source files "
+                                "resolve to the same output file.",
+                        key));
             }
             return { };
         };
@@ -590,8 +606,9 @@ namespace {
         for (const MarkdownDoc& doc : docs) {
             const PageFile& tmpl = plan.each_templates[plan.each_by_dir.at(
                 doc.rel_dir.generic_string())];
-            auto out_rel         = doc.rel_path;
-            out_rel.replace_extension(".html");
+            auto html_rel        = doc.rel_path;
+            html_rel.replace_extension(".html");
+            const auto out_rel = clean_html_out_rel(html_rel);
             const RenderContext ctx { docs, components, doc.rel_dir, &doc,
                 nullptr, ESCAPE_HTML,
                 "src/pages/" + tmpl.rel_path.generic_string(), input_dir };
@@ -609,7 +626,7 @@ namespace {
             sources.push_back(doc);
         }
         for (const PageFile& page : plan.regular_pages) {
-            sources.push_back(make_file_artifact(page.rel_path));
+            sources.push_back(make_file_artifact(page.rel_path, page.out_rel));
         }
         std::ranges::sort(
             sources, [](const MarkdownDoc& a, const MarkdownDoc& b) {
@@ -695,7 +712,7 @@ namespace {
                       1, (spec.total_items + spec.per_page - 1) / spec.per_page)
                 : 1;
 
-            const auto page_rel_for = [&](std::size_t p) {
+            const auto logical_rel_for = [&](std::size_t p) {
                 const std::string fname
                     = p == 0 ? "index.html" : (std::to_string(p + 1) + ".html");
                 return page.rel_dir == "." ? std::filesystem::path(fname)
@@ -703,7 +720,8 @@ namespace {
             };
 
             for (std::size_t p = 0; p < total_pages; ++p) {
-                const auto out_rel = page_rel_for(p);
+                const auto logical_rel = logical_rel_for(p);
+                const auto out_rel     = clean_html_out_rel(logical_rel);
                 if (p > 0) {
                     const std::string key = out_rel.generic_string();
                     if (!plan.expected_outputs.insert(key).second) {
@@ -715,16 +733,16 @@ namespace {
                 job.tmpl       = &page;
                 job.out_rel    = out_rel;
                 job.pagination = PaginationState { p, spec.per_page };
-                job.page_meta  = make_file_artifact(out_rel);
+                job.page_meta  = make_file_artifact(logical_rel, out_rel);
                 job.page_meta.meta["page_num"]   = std::to_string(p + 1);
                 job.page_meta.meta["page_count"] = std::to_string(total_pages);
                 if (p > 0) {
-                    job.page_meta.meta["prev_page_url"]
-                        = "/" + page_rel_for(p - 1).generic_string();
+                    job.page_meta.meta["prev_page_url"] = clean_out_url(
+                        clean_html_out_rel(logical_rel_for(p - 1)));
                 }
                 if (p + 1 < total_pages) {
-                    job.page_meta.meta["next_page_url"]
-                        = "/" + page_rel_for(p + 1).generic_string();
+                    job.page_meta.meta["next_page_url"] = clean_out_url(
+                        clean_html_out_rel(logical_rel_for(p + 1)));
                 }
                 jobs.push_back(std::move(job));
             }
@@ -773,20 +791,21 @@ namespace {
 
         for (const PageFile& tmpl : plan.tag_templates) {
             for (const std::string& slug : sorted_slugs) {
-                const auto& summary   = tag_map.at(slug);
-                const auto out_rel    = tmpl.rel_dir == "."
+                const auto& summary    = tag_map.at(slug);
+                const auto logical_rel = tmpl.rel_dir == "."
                     ? std::filesystem::path(slug + ".html")
                     : tmpl.rel_dir / (slug + ".html");
-                const std::string key = out_rel.generic_string();
+                const auto out_rel     = clean_html_out_rel(logical_rel);
+                const std::string key  = out_rel.generic_string();
                 if (!plan.expected_outputs.insert(key).second) {
                     return std::unexpected("Duplicate output path: " + key);
                 }
 
                 DynamicPageJob job;
-                job.tmpl                        = &tmpl;
-                job.out_rel                     = out_rel;
-                job.tag_filter                  = slug;
-                job.page_meta                   = make_file_artifact(out_rel);
+                job.tmpl       = &tmpl;
+                job.out_rel    = out_rel;
+                job.tag_filter = slug;
+                job.page_meta  = make_file_artifact(logical_rel, out_rel);
                 job.page_meta.meta["tag"]       = summary.display;
                 job.page_meta.meta["tag_count"] = std::to_string(summary.count);
                 jobs.push_back(std::move(job));
@@ -828,7 +847,8 @@ namespace {
             artifacts.push_back(std::move(out_doc));
         }
         for (const PageFile& page : plan.regular_pages) {
-            artifacts.push_back(make_file_artifact(page.out_rel));
+            artifacts.push_back(
+                make_file_artifact(page.rel_path, page.out_rel));
         }
         for (const DynamicPageJob& job : list_jobs) {
             artifacts.push_back(job.page_meta);
@@ -837,10 +857,10 @@ namespace {
             artifacts.push_back(job.page_meta);
         }
         for (const PageFile& page : plan.pre_pages) {
-            artifacts.push_back(make_file_artifact(page.out_rel));
+            artifacts.push_back(make_file_artifact(page.out_rel, page.out_rel));
         }
         for (const StaticCopyJob& job : plan.static_jobs) {
-            artifacts.push_back(make_file_artifact(job.out_rel));
+            artifacts.push_back(make_file_artifact(job.out_rel, job.out_rel));
         }
 
         std::ranges::sort(
@@ -914,7 +934,9 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
     if (!std::filesystem::exists(pages_dir, ec)
         || !std::filesystem::is_directory(pages_dir, ec)) {
         return std::unexpected(
-            "Missing pages directory: " + pages_dir.string());
+            std::format("Missing pages directory: {}\n  hint: Run 'wmake init' "
+                        "to create a project, or pass '-i <dir>'.",
+                pages_dir.string()));
     }
 
     const auto canonical_in
@@ -923,13 +945,16 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
         = std::filesystem::weakly_canonical(options.output_dir, ec);
     if (!ec && canonical_in == canonical_out) {
         return std::unexpected(
-            "Output directory cannot be the same as input directory");
+            std::format("Output directory cannot be the same as input "
+                        "directory ('{}').\n  hint: Pass a separate '-o <dir>' "
+                        "(default: out).",
+                options.output_dir.string()));
     }
 
     const EnvList hook_env = {
-        { "WEBMAKE_INPUT", canonical_in.string() },
-        { "WEBMAKE_OUT", canonical_out.string() },
-        { "WEBMAKE_MODE", options.mode == BUILD_SERVE ? "serve" : "build" },
+        { "WMAKE_INPUT", canonical_in.string() },
+        { "WMAKE_OUT", canonical_out.string() },
+        { "WMAKE_MODE", options.mode == BUILD_SERVE ? "serve" : "build" },
     };
 
     auto pkg_info = run_npm_pre_phase(options, hook_env);
@@ -1005,9 +1030,9 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
     }
 
     for (const MarkdownDoc& doc : docs) {
-        auto out_rel = doc.rel_path;
-        out_rel.replace_extension(".html");
-        const std::string key = out_rel.generic_string();
+        auto html_rel = doc.rel_path;
+        html_rel.replace_extension(".html");
+        const std::string key = clean_html_out_rel(html_rel).generic_string();
         if (!plan.expected_outputs.insert(key).second) {
             return std::unexpected("Duplicate output path: " + key);
         }
@@ -1077,10 +1102,10 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
 
     if (options.run_npm && pkg_info->has_post_script) {
         if (auto res = run_command(
-                options.input_dir, { "npm", "run", "webmake:post" }, hook_env);
+                options.input_dir, { "npm", "run", "wmake:post" }, hook_env);
             !res) {
             return std::unexpected(
-                "webmake:post script failed: " + std::move(res.error()));
+                "wmake:post script failed: " + std::move(res.error()));
         }
     }
 

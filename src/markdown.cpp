@@ -1,4 +1,4 @@
-#include "webmake.h"
+#include "wmake.h"
 
 #include <cmark-gfm-core-extensions.h>
 #include <cmark-gfm-extension_api.h>
@@ -226,7 +226,62 @@ namespace {
         return out;
     }
 
+    std::size_t count_words(std::string_view text) noexcept
+    {
+        std::size_t words = 0;
+        bool in_word      = false;
+        bool has_alnum    = false;
+
+        for (const unsigned char ch : text) {
+            if (std::isspace(ch) != 0) {
+                if (in_word && has_alnum) {
+                    ++words;
+                }
+                in_word   = false;
+                has_alnum = false;
+            } else {
+                in_word = true;
+                if (std::isalnum(ch) != 0) {
+                    has_alnum = true;
+                }
+            }
+        }
+        if (in_word && has_alnum) {
+            ++words;
+        }
+        return words;
+    }
+
 } // namespace
+
+std::filesystem::path clean_html_out_rel(const std::filesystem::path& page_rel)
+{
+    if (page_rel.extension() != ".html" && page_rel.extension() != ".htm") {
+        return page_rel;
+    }
+    const std::string fname = page_rel.filename().string();
+    if (fname == "index.html" || fname == "index.htm"
+        || page_rel.generic_string() == "404.html") {
+        return page_rel;
+    }
+    const auto parent = page_rel.parent_path();
+    const auto stem   = page_rel.stem();
+    return parent.empty() ? (stem / "index.html")
+                          : (parent / stem / "index.html");
+}
+
+std::string clean_out_url(const std::filesystem::path& out_rel)
+{
+    const std::string generic = out_rel.generic_string();
+    if (generic == "index.html" || generic == "index.htm") {
+        return "/";
+    }
+    const std::string fname = out_rel.filename().string();
+    if (fname == "index.html" || fname == "index.htm") {
+        return "/" + out_rel.parent_path().generic_string() + "/";
+    }
+    return "/" + generic;
+}
 
 std::string slugify(std::string_view text)
 {
@@ -351,21 +406,26 @@ std::expected<MarkdownDoc, std::string> load_markdown_doc(
         rel_dir = ".";
     }
 
-    auto url_path = rel_path;
-    url_path.replace_extension(".html");
+    auto html_rel = rel_path;
+    html_rel.replace_extension(".html");
+    const auto out_rel = clean_html_out_rel(html_rel);
 
-    auto [meta, body] = parse_frontmatter(*raw);
-    auto rendered     = render_markdown_full(body);
+    auto [meta, body]     = parse_frontmatter(*raw);
+    auto rendered         = render_markdown_full(body);
+    const std::size_t wc  = count_words(body);
+    const std::size_t min = wc == 0 ? 1 : (wc + 199) / 200;
 
     MarkdownDoc doc;
     doc.rel_path = rel_path;
     doc.rel_dir  = rel_dir;
     doc.filename = rel_path.filename().string();
     doc.slug     = rel_path.stem().string();
-    doc.url      = "/" + url_path.generic_string();
+    doc.url      = clean_out_url(out_rel);
     doc.meta     = std::move(meta);
     doc.meta.try_emplace("url", doc.url);
     doc.meta.try_emplace("slug", doc.slug);
+    doc.meta.try_emplace("word_count", std::to_string(wc));
+    doc.meta.try_emplace("reading_time", std::to_string(min) + " min read");
     doc.html     = std::move(rendered.html);
     doc.headings = std::move(rendered.headings);
 

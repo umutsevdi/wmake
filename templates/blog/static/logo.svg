@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144 54" fill="none">
+  <style>
+    .wm-w { fill: #71717a; }
+    .wm-m { fill: #18181b; }
+    .wm-u { fill: #0f766e; }
+    @media (prefers-color-scheme: dark) {
+      .wm-w { fill: #a1a1aa; }
+      .wm-m { fill: #fafafa; }
+      .wm-u { fill: #2dd4bf; }
+    }
+  </style>
+  <text x="6" y="37" font-family="ui-monospace, 'JetBrains Mono', 'SFMono-Regular', Menlo, Consolas, monospace" font-size="38" letter-spacing="-0.03em">
+    <tspan class="wm-w" font-weight="300">w</tspan><tspan class="wm-m" font-weight="800">Make</tspan>
+  </text>
+  <rect class="wm-u" x="7" y="44" width="44" height="3.5" rx="1.75"/>
+</svg>

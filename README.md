@@ -1,19 +1,19 @@
-# webmake
+<p align="center">
+  <img src="templates/minimal/static/logo.svg" alt="wMake" width="150">
+</p>
 
-Static site generator written in C++23. HTML-first, file-routed, and fast.
+`wmake` is a static site generator written in C++23. It compiles plain HTML, reusable HTML components, and GitHub Flavored Markdown into static files using `<wm-*>` template tags. If a project includes a `package.json`, `wmake` runs its npm lifecycle hooks alongside the build.
 
-You write plain HTML, reusable HTML components, and GitHub Flavored Markdown—extended with a small set of `<wm-*>` tags. No JSX, no runtime framework, no config files required. If your project has a `package.json`, `webmake` orchestrates npm hooks alongside your build.
+## Project Layout
 
-## Overview
-
-A project keeps source files under `src/` and static assets under `static/`:
+Source files live in `src/` and static assets live in `static/`:
 
 ```text
 site/
 ├── static/            # copied to out/static/
 ├── package.json
 └── src/
-    ├── comp/          # reusable HTML layouts & components
+    ├── comp/          # reusable HTML layouts and components
     └── pages/         # pages, markdown collections, and feeds
         ├── index.html
         ├── sitemap[post].xml
@@ -23,7 +23,7 @@ site/
             └── hello-world.md
 ```
 
-Templates stay plain HTML:
+Pages and layouts are plain HTML with `<wm-*>` tags:
 
 ```html
 <wm-comp src="/base.html" title="<wm-meta key='title' />">
@@ -36,32 +36,32 @@ Templates stay plain HTML:
 
 ## Quickstart
 
-Create a project interactively (choose from `minimal`, `blog`, or `full` with Tailwind CSS v4 + TypeScript):
+Create a new project interactively (choose `minimal`, `blog`, or `full` with Tailwind CSS v4 and TypeScript):
 
 ```bash
-webmake init my-site
+wmake init my-site
 cd my-site
-webmake serve
+wmake serve
 ```
 
 Build for production:
 
 ```bash
-webmake build
+wmake build
 ```
 
-For a full walkthrough and tag reference, see [the user guide](templates/blog/src/pages/blog/user-guide.md) (also included as a post in the `blog` and `full` starter templates).
+For the full walkthrough and tag reference, see [the user guide](templates/blog/src/pages/blog/user-guide.md) (also included as a post in the `blog` and `full` templates).
 
 ## Building from Source
 
-Requires CMake 3.25+, Ninja (or another CMake generator), and a C++23 compiler (GCC, Clang, or MSVC). All third-party libraries are fetched automatically by CMake.
+Requires CMake 3.25+, Ninja (or another CMake generator), and a C++23 compiler (GCC, Clang, or MSVC). Third-party dependencies are fetched automatically by CMake.
 
 ```bash
 cmake --preset release
 cmake --build --preset release
 ```
 
-Debug build and test suite:
+Debug build and tests:
 
 ```bash
 cmake --preset debug

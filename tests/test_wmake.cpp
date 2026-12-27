@@ -1,4 +1,4 @@
-#include "webmake.h"
+#include "wmake.h"
 
 #include <doctest/doctest.h>
 #include <httplib.h>
@@ -119,7 +119,7 @@ TEST_CASE("components: args, default and named slots, scoping, and errors")
                 "<meta name=\"description\" content=\"<wm-meta key='desc' />\">"
                 "<wm-comp-body name=\"head\" />"
                 "</head><body>"
-                "<wm-comp src=\"/nav.html\" brand=\"webmake\" />"
+                "<wm-comp src=\"/nav.html\" brand=\"wmake\" />"
                 "<main><wm-comp-body /></main>"
                 "</body></html>" },
         };
@@ -140,7 +140,7 @@ TEST_CASE("components: args, default and named slots, scoping, and errors")
         CHECK(rendered->find("content=\"Post Desc\"") != std::string::npos);
         CHECK(rendered->find("<link rel=\"stylesheet\" href=\"/a.css\">")
             != std::string::npos);
-        CHECK(rendered->find("<nav>webmake</nav>") != std::string::npos);
+        CHECK(rendered->find("<nav>wmake</nav>") != std::string::npos);
         CHECK(rendered->find("<main><article><p>Body</p></article></main>")
             != std::string::npos);
     }
@@ -187,8 +187,11 @@ TEST_CASE("components: args, default and named slots, scoping, and errors")
         const wm::RenderContext ctx { docs, comps, ".", nullptr, &warnings,
             wm::ESCAPE_HTML, "src/pages/index.html" };
 
-        CHECK_FALSE(wm::render_html_template("<wm-comp src=\"/a.html\" />", ctx)
-                .has_value());
+        const auto cycle_err
+            = wm::render_html_template("<wm-comp src=\"/a.html\" />", ctx);
+        REQUIRE_FALSE(cycle_err.has_value());
+        CHECK(cycle_err.error().find("a.html -> b.html -> a.html")
+            != std::string::npos);
 
         const auto err_in_page = wm::render_html_template(
             "<html>\n<body>\n  <wm-if cond=\"bad\" type=\"env\" "
@@ -197,18 +200,118 @@ TEST_CASE("components: args, default and named slots, scoping, and errors")
         REQUIRE_FALSE(err_in_page.has_value());
         CHECK(err_in_page.error().find("src/pages/index.html:3:3:")
             != std::string::npos);
+        CHECK(err_in_page.error().find("> 3 |") != std::string::npos);
+        CHECK(err_in_page.error().find("^^^") != std::string::npos);
+        CHECK(err_in_page.error().find("hint:") != std::string::npos);
 
         const auto err_in_comp
             = wm::render_html_template("<wm-comp src=\"/broken.html\" />", ctx);
         REQUIRE_FALSE(err_in_comp.has_value());
         CHECK(err_in_comp.error().find("src/comp/broken.html:2:3:")
             != std::string::npos);
+        CHECK(err_in_comp.error().find("expected src/comp/nope.html")
+            != std::string::npos);
+        CHECK(err_in_comp.error().find("> 2 |") != std::string::npos);
 
         const auto warn_in_comp
             = wm::render_html_template("<wm-comp src=\"/warn.html\" />", ctx);
         REQUIRE(warn_in_comp.has_value());
         REQUIRE(warnings.size() == 1);
         CHECK(warnings[0].find("src/comp/warn.html:2:3:") != std::string::npos);
+    }
+
+    SUBCASE("strict tag, attribute, and value validation with suggestions")
+    {
+        std::vector<wm::MarkdownDoc> docs;
+        wm::ComponentMap comps;
+        std::vector<std::string> warnings;
+        const wm::RenderContext ctx { docs, comps, ".", nullptr, &warnings,
+            wm::ESCAPE_HTML, "src/pages/tags.html" };
+
+        const auto bad_iter_attr = wm::render_html_template(
+            "<wm-iter types=\"tags\" scope=\"site\" sort=\"-tag_count\">"
+            "x</wm-iter>",
+            ctx);
+        REQUIRE_FALSE(bad_iter_attr.has_value());
+        CHECK(bad_iter_attr.error().find("Unknown attribute 'types'")
+            != std::string::npos);
+        CHECK(bad_iter_attr.error().find("Did you mean 'type'?")
+            != std::string::npos);
+
+        const auto bad_tag
+            = wm::render_html_template("<wm-mets key=\"title\" />", ctx);
+        REQUIRE_FALSE(bad_tag.has_value());
+        CHECK(
+            bad_tag.error().find("Unknown tag <wm-mets>") != std::string::npos);
+        CHECK(bad_tag.error().find("Did you mean <wm-meta>?")
+            != std::string::npos);
+
+        const auto bad_iter_type = wm::render_html_template(
+            "<wm-iter type=\"posts\">x</wm-iter>", ctx);
+        REQUIRE_FALSE(bad_iter_type.has_value());
+        CHECK(bad_iter_type.error().find("Invalid type 'posts'")
+            != std::string::npos);
+
+        const auto bad_tag_scope = wm::render_html_template(
+            "<wm-iter type=\"tags\" scope=\"global\">x</wm-iter>", ctx);
+        REQUIRE_FALSE(bad_tag_scope.has_value());
+        CHECK(bad_tag_scope.error().find("Invalid scope 'global'")
+            != std::string::npos);
+
+        const auto bad_tag_sort = wm::render_html_template(
+            "<wm-iter type=\"tags\" sort=\"-tag_counts\">x</wm-iter>", ctx);
+        REQUIRE_FALSE(bad_tag_sort.has_value());
+        CHECK(bad_tag_sort.error().find("Did you mean '-tag_count'?")
+            != std::string::npos);
+
+        const auto bad_depth = wm::render_html_template(
+            "<wm-iter depth=\"abc\">x</wm-iter>", ctx);
+        REQUIRE_FALSE(bad_depth.has_value());
+        CHECK(bad_depth.error().find("Invalid value 'abc' for 'depth'")
+            != std::string::npos);
+
+        const auto bad_meta_type = wm::render_html_template(
+            "<wm-meta key=\"title\" type=\"pages\" />", ctx);
+        REQUIRE_FALSE(bad_meta_type.has_value());
+        CHECK(bad_meta_type.error().find("Invalid type 'pages'")
+            != std::string::npos);
+
+        const auto bad_raw = wm::render_html_template(
+            "<wm-meta key=\"title\" raw=\"yes\" />", ctx);
+        REQUIRE_FALSE(bad_raw.has_value());
+        CHECK(bad_raw.error().find("Invalid value 'yes' for 'raw'")
+            != std::string::npos);
+
+        const auto bad_toc
+            = wm::render_html_template("<wm-toc min=\"4\" max=\"2\" />", ctx);
+        REQUIRE_FALSE(bad_toc.has_value());
+        CHECK(bad_toc.error().find("greater than max") != std::string::npos);
+
+        const auto bad_else
+            = wm::render_html_template("<wm-else>x</wm-else>", ctx);
+        REQUIRE_FALSE(bad_else.has_value());
+        CHECK(bad_else.error().find("only be used inside <wm-if>")
+            != std::string::npos);
+
+        const auto bad_slot
+            = wm::render_html_template("<wm-slot name=\"a\">x</wm-slot>", ctx);
+        REQUIRE_FALSE(bad_slot.has_value());
+        CHECK(bad_slot.error().find("only be used directly inside <wm-comp>")
+            != std::string::npos);
+
+        const auto missing_val = wm::render_html_template(
+            "<wm-if cond=\"eq\" type=\"env\" key=\"X\">x</wm-if>", ctx);
+        REQUIRE_FALSE(missing_val.has_value());
+        CHECK(missing_val.error().find("requires a 'value' attribute")
+            != std::string::npos);
+
+        const auto warn_exist_val = wm::render_html_template(
+            "<wm-if cond=\"exist\" type=\"env\" key=\"X\" value=\"1\">x"
+            "</wm-if>",
+            ctx);
+        REQUIRE(warn_exist_val.has_value());
+        REQUIRE(warnings.size() == 1);
+        CHECK(warnings[0].find("is ignored") != std::string::npos);
     }
 }
 
@@ -289,7 +392,7 @@ TEST_CASE("escaping, raw meta, wm-iter limit, wm-getenv, and wm-if")
         doc.filename = "post.md";
         doc.slug     = "post";
         doc.url      = "/blog/post.html";
-        doc.meta     = { { "title", "C++ Guide" }, { "tags", "cpp, webmake" } };
+        doc.meta     = { { "title", "C++ Guide" }, { "tags", "cpp, wmake" } };
         docs.push_back(doc);
 
         wm::ComponentMap comps = {
@@ -345,7 +448,7 @@ TEST_CASE("escaping, raw meta, wm-iter limit, wm-getenv, and wm-if")
 TEST_CASE("build_site integrates static, comp, pages, [each], [list], [pre], "
           "and [post]")
 {
-    const TempDir root("webmake_test_site_full");
+    const TempDir root("wmake_test_site_full");
     const auto site = root.path / "site";
     const auto out  = root.path / "out";
 
@@ -413,9 +516,9 @@ TEST_CASE("build_site integrates static, comp, pages, [each], [list], [pre], "
     CHECK(read_all(out / "static/css/main.css") == "body{}");
 
     const std::string home = read_all(out / "index.html");
-    const auto pos_deep    = home.find("/blog/sub/deep.html");
-    const auto pos_draft   = home.find("/blog/draft-p2.html");
-    const auto pos_p1      = home.find("/blog/p1.html");
+    const auto pos_deep    = home.find("/blog/sub/deep/");
+    const auto pos_draft   = home.find("/blog/draft-p2/");
+    const auto pos_p1      = home.find("/blog/p1/");
     REQUIRE(pos_deep != std::string::npos);
     REQUIRE(pos_draft != std::string::npos);
     REQUIRE(pos_p1 != std::string::npos);
@@ -423,20 +526,18 @@ TEST_CASE("build_site integrates static, comp, pages, [each], [list], [pre], "
     CHECK(pos_draft < pos_p1);
 
     const std::string blog_list = read_all(out / "blog/index.html");
-    CHECK(blog_list.find("/blog/p1.html") != std::string::npos);
-    CHECK(blog_list.find("draft-p2.html") == std::string::npos);
-    CHECK(blog_list.find("deep.html") == std::string::npos);
+    CHECK(blog_list.find("/blog/p1/") != std::string::npos);
+    CHECK(blog_list.find("/blog/draft-p2/") == std::string::npos);
+    CHECK(blog_list.find("/blog/sub/deep/") == std::string::npos);
 
     const std::string pre_txt = read_all(out / "sources.txt");
-    CHECK(pre_txt.find("/index.html") != std::string::npos);
-    CHECK(pre_txt.find("/blog/p1.html") != std::string::npos);
+    CHECK(pre_txt.find("\n") != std::string::npos);
+    CHECK(pre_txt.find("/blog/p1/") != std::string::npos);
     CHECK(pre_txt.find("/static/css/main.css") == std::string::npos);
 
     const std::string sitemap = read_all(out / "sitemap.xml");
-    CHECK(sitemap.find("https://example.com/blog/index.html")
-        != std::string::npos);
-    CHECK(
-        sitemap.find("https://example.com/blog/p1.html") != std::string::npos);
+    CHECK(sitemap.find("https://example.com/blog/") != std::string::npos);
+    CHECK(sitemap.find("https://example.com/blog/p1/") != std::string::npos);
     CHECK(sitemap.find("sitemap.xml") == std::string::npos);
 
     const std::string rss = read_all(out / "blog/rss.xml");
@@ -449,7 +550,7 @@ TEST_CASE("build_site integrates static, comp, pages, [each], [list], [pre], "
 
 TEST_CASE("missing substitutions emit warnings without failing the build")
 {
-    const TempDir root("webmake_test_warnings");
+    const TempDir root("wmake_test_warnings");
     const auto site = root.path / "site";
     const auto out  = root.path / "out";
 
@@ -474,18 +575,23 @@ TEST_CASE("missing substitutions emit warnings without failing the build")
     REQUIRE(stats.has_value());
     CHECK(stats->warnings.size() == 3);
     CHECK(read_all(out / "index.html") == "<p></p><p>ok</p><span></span>");
-    CHECK(read_all(out / "blog/p.html") == "<h1>Post</h1><p></p>");
+    CHECK(read_all(out / "blog/p/index.html") == "<h1>Post</h1><p></p>");
 }
 
-TEST_CASE(
-    "heading anchors, wm-toc, drafts, prev/next, pagination, and [tag].html")
+TEST_CASE("heading anchors, wm-toc, reading_time, drafts, prev/next, "
+          "pagination, and tags")
 {
-    const TempDir root("webmake_test_blog_features");
+    const TempDir root("wmake_test_blog_features");
     const auto site = root.path / "site";
     const auto out  = root.path / "out";
 
     write_file(site / "src/pages/blog/[each].html",
         "<h1><wm-meta key=\"title\" /></h1>"
+        "<span class=\"rt\"><wm-meta key=\"reading_time\" /> (<wm-meta "
+        "key=\"word_count\" />)</span>"
+        "<div class=\"tags\"><wm-iter type=\"tags\">"
+        "<a href=\"<wm-meta key='tag_url' />\">#<wm-meta key=\"tag\" /></a>"
+        "</wm-iter></div>"
         "<wm-toc min=\"2\" max=\"3\" />"
         "<main><wm-md /></main>"
         "<wm-if cond=\"exist\" type=\"page\" key=\"prev_url\">"
@@ -508,6 +614,12 @@ TEST_CASE(
         "<wm-if cond=\"exist\" type=\"page\" key=\"next_page_url\">"
         "<a rel=\"next\" href=\"<wm-meta key='next_page_url' />\">next</a>"
         "</wm-if>");
+
+    write_file(site / "src/pages/tags/index.html",
+        "<ul><wm-iter type=\"tags\" scope=\"site\" sort=\"-tag_count\">"
+        "<li><a href=\"<wm-meta key='tag_url' />\"><wm-meta key=\"tag\" "
+        "/>:<wm-meta key=\"tag_count\" /></a></li>"
+        "</wm-iter></ul>");
 
     write_file(site / "src/pages/tags/[tag].html",
         "<h1>#<wm-meta key=\"tag\" /> (<wm-meta key=\"tag_count\" />)</h1>"
@@ -541,10 +653,13 @@ TEST_CASE(
     CHECK(prod->each_pages == 3);
     CHECK(prod->list_pages == 2);
     CHECK(prod->tag_pages == 2);
-    CHECK_FALSE(std::filesystem::exists(out / "blog/wip.html"));
-    CHECK_FALSE(std::filesystem::exists(out / "tags/secret.html"));
+    CHECK_FALSE(std::filesystem::exists(out / "blog/wip/index.html"));
+    CHECK_FALSE(std::filesystem::exists(out / "tags/secret/index.html"));
 
-    const std::string p1_html = read_all(out / "blog/p1.html");
+    const std::string p1_html = read_all(out / "blog/p1/index.html");
+    CHECK(p1_html.find("1 min read (5)") != std::string::npos);
+    CHECK(p1_html.find("<a href=\"/tags/cpp/\">#cpp</a>") != std::string::npos);
+    CHECK(p1_html.find("<a href=\"/tags/web/\">#web</a>") != std::string::npos);
     CHECK(p1_html.find("<h1 id=\"h1\">H1</h1>") != std::string::npos);
     CHECK(p1_html.find("<h2 id=\"intro\">Intro</h2>") != std::string::npos);
     CHECK(p1_html.find("<h2 id=\"intro-2\">Intro</h2>") != std::string::npos);
@@ -554,44 +669,48 @@ TEST_CASE(
     CHECK(p1_html.find("href=\"#h1\"") == std::string::npos);
     CHECK(p1_html.find("href=\"#deep\"") == std::string::npos);
 
-    const std::string p2_html = read_all(out / "blog/p2.html");
-    CHECK(p2_html.find("href=\"/blog/p1.html\"") != std::string::npos);
-    CHECK(p2_html.find("href=\"/blog/p3.html\"") != std::string::npos);
+    const std::string p2_html = read_all(out / "blog/p2/index.html");
+    CHECK(p2_html.find("href=\"/blog/p1/\"") != std::string::npos);
+    CHECK(p2_html.find("href=\"/blog/p3/\"") != std::string::npos);
 
     const std::string page1 = read_all(out / "blog/index.html");
     CHECK(page1.find("<p>1/2</p>") != std::string::npos);
     CHECK(page1.find("<li>p3</li>") != std::string::npos);
     CHECK(page1.find("<li>p2</li>") != std::string::npos);
     CHECK(page1.find("<li>p1</li>") == std::string::npos);
-    CHECK(page1.find("href=\"/blog/2.html\"") != std::string::npos);
+    CHECK(page1.find("href=\"/blog/2/\"") != std::string::npos);
 
-    const std::string page2 = read_all(out / "blog/2.html");
+    const std::string page2 = read_all(out / "blog/2/index.html");
     CHECK(page2.find("<p>2/2</p>") != std::string::npos);
     CHECK(page2.find("<li>p1</li>") != std::string::npos);
-    CHECK(page2.find("href=\"/blog/index.html\"") != std::string::npos);
+    CHECK(page2.find("href=\"/blog/\"") != std::string::npos);
 
-    const std::string tag_cpp = read_all(out / "tags/cpp.html");
+    const std::string tags_index = read_all(out / "tags/index.html");
+    CHECK(tags_index.find("cpp:2") != std::string::npos);
+    CHECK(tags_index.find("web:2") != std::string::npos);
+
+    const std::string tag_cpp = read_all(out / "tags/cpp/index.html");
     CHECK(tag_cpp.find("#cpp (2)") != std::string::npos);
     CHECK(tag_cpp.find("<li>p2</li>") != std::string::npos);
     CHECK(tag_cpp.find("<li>p1</li>") != std::string::npos);
     CHECK(tag_cpp.find("<li>p3</li>") == std::string::npos);
 
     const std::string sitemap = read_all(out / "sitemap.xml");
-    CHECK(sitemap.find("/blog/2.html") != std::string::npos);
-    CHECK(sitemap.find("/tags/cpp.html") != std::string::npos);
+    CHECK(sitemap.find("href=\"/blog/2/\"") != std::string::npos);
+    CHECK(sitemap.find("href=\"/tags/cpp/\"") != std::string::npos);
 
     opts.include_drafts = true;
     const auto dev      = wm::build_site(opts);
     REQUIRE(dev.has_value());
     CHECK(dev->each_pages == 4);
-    CHECK(std::filesystem::exists(out / "blog/wip.html"));
-    CHECK(std::filesystem::exists(out / "tags/secret.html"));
+    CHECK(std::filesystem::exists(out / "blog/wip/index.html"));
+    CHECK(std::filesystem::exists(out / "tags/secret/index.html"));
 }
 
 TEST_CASE(
     "build_site prunes stale outputs and runs npm hooks from package.json")
 {
-    const TempDir root("webmake_test_prune_npm");
+    const TempDir root("wmake_test_prune_npm");
     const auto site = root.path / "site";
     const auto out  = root.path / "out";
 
@@ -604,7 +723,7 @@ TEST_CASE(
     opts.output_dir = out;
 
     REQUIRE(wm::build_site(opts).has_value());
-    CHECK(std::filesystem::exists(out / "old.html"));
+    CHECK(std::filesystem::exists(out / "old/index.html"));
 
     std::filesystem::remove(site / "src/pages/old.html");
     write_file(out / "ghost/stale.html", "stale");
@@ -612,7 +731,7 @@ TEST_CASE(
     const auto second = wm::build_site(opts);
     REQUIRE(second.has_value());
     CHECK(second->pruned_files == 2);
-    CHECK_FALSE(std::filesystem::exists(out / "old.html"));
+    CHECK_FALSE(std::filesystem::exists(out / "old"));
     CHECK_FALSE(std::filesystem::exists(out / "ghost"));
 
     write_file(site / "package.json",
@@ -620,8 +739,8 @@ TEST_CASE(
   "name": "hook-test",
   "version": "0.1.0",
   "scripts": {
-    "webmake:pre": "node -e \"const fs=require('fs');fs.mkdirSync('static',{recursive:true});fs.writeFileSync('static/from-pre.txt','pre')\"",
-    "webmake:post": "node -e \"const fs=require('fs'),p=require('path');fs.writeFileSync(p.join(process.env.WEBMAKE_OUT,'from-post.txt'),'post')\""
+    "wmake:pre": "node -e \"const fs=require('fs');fs.mkdirSync('static',{recursive:true});fs.writeFileSync('static/from-pre.txt','pre')\"",
+    "wmake:post": "node -e \"const fs=require('fs'),p=require('path');fs.writeFileSync(p.join(process.env.WMAKE_OUT,'from-post.txt'),'post')\""
   }
 })");
 
@@ -633,7 +752,7 @@ TEST_CASE(
 
 TEST_CASE("init_project scaffolds and builds all embedded templates cleanly")
 {
-    const TempDir root("webmake_test_init");
+    const TempDir root("wmake_test_init");
 
     for (const wm::TemplateEntry& entry : wm::embedded_templates()) {
         const auto dir = root.path / std::string(entry.name);
@@ -665,13 +784,21 @@ TEST_CASE("init_project scaffolds and builds all embedded templates cleanly")
 
         if (entry.name == "blog" || entry.name == "full") {
             CHECK(read_all(dir / "out/sitemap.xml")
-                      .find("https://example.test/blog/hello-world.html")
+                      .find("https://example.test/blog/hello-world/")
                 != std::string::npos);
             CHECK(
                 read_all(dir / "out/rss.xml").find("<title>Hello World</title>")
                 != std::string::npos);
-            CHECK(read_all(dir / "out/blog/user-guide.html")
+            CHECK(read_all(dir / "out/blog/user-guide/index.html")
                       .find("class=\"wm-toc\"")
+                != std::string::npos);
+            CHECK(read_all(dir / "out/blog/user-guide/index.html")
+                      .find("min read")
+                != std::string::npos);
+            CHECK(read_all(dir / "out/tags/guide/index.html")
+                      .find("Complete Guide to wmake")
+                != std::string::npos);
+            CHECK(read_all(dir / "out/tags/index.html").find("/tags/guide/")
                 != std::string::npos);
         }
     }
@@ -679,7 +806,7 @@ TEST_CASE("init_project scaffolds and builds all embedded templates cleanly")
 
 TEST_CASE("wm-fetch injects local files, HTTP URLs, and fallbacks")
 {
-    const TempDir root("webmake_test_fetch");
+    const TempDir root("wmake_test_fetch");
     write_file(root.path / "data/robots.txt", "User-agent: *\nAllow: /\n");
     write_file(root.path / "data/raw.txt", "<a & b>");
 
@@ -730,7 +857,7 @@ TEST_CASE("wm-fetch injects local files, HTTP URLs, and fallbacks")
 
 TEST_CASE("serve_site serves pages, overlays errors, and rebuilds on edit")
 {
-    const TempDir root("webmake_test_serve");
+    const TempDir root("wmake_test_serve");
     const auto site = root.path / "site";
     const auto out  = root.path / "out";
 
@@ -799,7 +926,7 @@ TEST_CASE("serve_site serves pages, overlays errors, and rebuilds on edit")
 
     bool updated = false;
     for (int attempt = 0; attempt < 40; ++attempt) {
-        auto rp = cli.Get("/blog/post.html");
+        auto rp = cli.Get("/blog/post/");
         if (rp && rp->status == 200
             && rp->body.find("Updated!") != std::string::npos) {
             updated = true;

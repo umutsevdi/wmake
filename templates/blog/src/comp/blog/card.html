@@ -1,4 +1,4 @@
-<a class="post-card" href="<wm-meta key='url' />">
+<article class="post-card">
   <div class="post-card-meta">
     <wm-if cond="eq" type="page" key="draft" value="true">
       <span class="draft-badge">Draft</span>
@@ -6,12 +6,17 @@
     <wm-if cond="exist" type="page" key="date">
       <time><wm-meta key="date" /></time>
     </wm-if>
-    <wm-if cond="exist" type="page" key="tags">
-      <span class="tag"><wm-meta key="tags" /></span>
-    </wm-if>
+    <span>&middot; <wm-meta key="reading_time" /></span>
   </div>
-  <h2><wm-meta key="title" /></h2>
+  <h2><a href="<wm-meta key='url' />"><wm-meta key="title" /></a></h2>
   <wm-if cond="exist" type="page" key="desc">
     <p><wm-meta key="desc" /></p>
   </wm-if>
-</a>
+  <wm-if cond="exist" type="page" key="tags">
+    <div class="tag-list">
+      <wm-iter type="tags">
+        <a class="tag" href="<wm-meta key='tag_url' />">#<wm-meta key="tag" /></a>
+      </wm-iter>
+    </div>
+  </wm-if>
+</article>

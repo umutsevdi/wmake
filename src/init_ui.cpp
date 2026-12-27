@@ -1,4 +1,4 @@
-#include "webmake.h"
+#include "wmake.h"
 
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/component_options.hpp>
@@ -256,7 +256,13 @@ bool run_init_wizard(InitOptions& options)
         };
 
         auto header = ftxui::vbox({
-            ftxui::text("webmake init") | ftxui::bold,
+            ftxui::hbox({
+                ftxui::text("w") | ftxui::dim | ftxui::underlined,
+                ftxui::text("M") | ftxui::bold | ftxui::underlined,
+                ftxui::text("ake") | ftxui::bold,
+                ftxui::text(std::format(" v{}", WMAKE_VERSION)) | ftxui::dim,
+                ftxui::text("  init") | ftxui::bold,
+            }),
             ftxui::text("Scaffold a new static site project") | ftxui::dim,
             ftxui::separatorEmpty(),
         });

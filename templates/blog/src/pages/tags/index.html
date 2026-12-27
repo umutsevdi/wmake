@@ -1,0 +1,11 @@
+<wm-comp src="/base.html" title="Tags - __WM_SITE_TITLE__" desc="Browse posts by tag">
+  <section class="hero">
+    <h1>Tags</h1>
+    <p>Browse all topics on __WM_SITE_TITLE__.</p>
+  </section>
+  <div class="tag-list">
+    <wm-iter type="tags" scope="site" sort="-tag_count">
+      <a class="tag" href="<wm-meta key='tag_url' />">#<wm-meta key="tag" /> (<wm-meta key="tag_count" />)</a>
+    </wm-iter>
+  </div>
+</wm-comp>

@@ -252,6 +252,8 @@ constexpr bool glob_match_any(
 
 [[nodiscard]] bool is_interactive_tty() noexcept;
 
+[[nodiscard]] std::string format_brand();
+
 void print_error(std::string_view message);
 void print_warning(std::string_view message);
 void print_ok(std::string_view message);
@@ -270,6 +272,11 @@ void print_ok(std::string_view message);
 [[nodiscard]] std::string slugify(std::string_view text);
 
 [[nodiscard]] std::vector<std::string> split_tags(std::string_view raw);
+
+[[nodiscard]] std::filesystem::path clean_html_out_rel(
+    const std::filesystem::path& page_rel);
+
+[[nodiscard]] std::string clean_out_url(const std::filesystem::path& out_rel);
 
 [[nodiscard]] FrontmatterResult parse_frontmatter(std::string_view raw);
 

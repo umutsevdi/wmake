@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.25)
 
 project(
-    webmake
+    wmake
     VERSION 0.1.0
     LANGUAGES C CXX
 )
@@ -110,13 +110,13 @@ FetchContent_MakeAvailable(cmark-gfm cli11 doctest tree-sitter tree-sitter-html 
 
 include(${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake)
 
-add_library(webmake_cmark_gfm INTERFACE)
-target_link_libraries(webmake_cmark_gfm
+add_library(wmake_cmark_gfm INTERFACE)
+target_link_libraries(wmake_cmark_gfm
     INTERFACE
         libcmark-gfm-extensions_static
         libcmark-gfm_static
 )
-target_include_directories(webmake_cmark_gfm
+target_include_directories(wmake_cmark_gfm
     SYSTEM INTERFACE
         ${cmark-gfm_SOURCE_DIR}/src
         ${cmark-gfm_SOURCE_DIR}/extensions
@@ -124,12 +124,12 @@ target_include_directories(webmake_cmark_gfm
         ${cmark-gfm_BINARY_DIR}/extensions
 )
 
-add_library(webmake_tree_sitter STATIC
+add_library(wmake_tree_sitter STATIC
     ${tree-sitter_SOURCE_DIR}/lib/src/lib.c
     ${tree-sitter-html_SOURCE_DIR}/src/parser.c
     ${tree-sitter-html_SOURCE_DIR}/src/scanner.c
 )
-target_include_directories(webmake_tree_sitter
+target_include_directories(wmake_tree_sitter
     PRIVATE
         ${tree-sitter_SOURCE_DIR}/lib/src
         ${tree-sitter-html_SOURCE_DIR}/src
@@ -137,7 +137,7 @@ target_include_directories(webmake_tree_sitter
         ${tree-sitter_SOURCE_DIR}/lib/include
 )
 
-add_library(webmake_lib STATIC
+add_library(wmake_lib STATIC
     src/platform.cpp
     src/thread_pool.cpp
     src/markdown.cpp
@@ -154,7 +154,7 @@ file(MAKE_DIRECTORY "${WM_GENERATED_DIR}")
 file(GLOB WM_TEMPLATE_DIRS LIST_DIRECTORIES true CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/templates/*")
 list(SORT WM_TEMPLATE_DIRS)
 
-set(WM_EMBED_CODE "#pragma once\n\n#include \"webmake.h\"\n\n#include <array>\n#include <cstddef>\n#include <span>\n#include <string_view>\n\nnamespace wm::embedded {\n\n")
+set(WM_EMBED_CODE "#pragma once\n\n#include \"wmake.h\"\n\n#include <array>\n#include <cstddef>\n#include <span>\n#include <string_view>\n\nnamespace wm::embedded {\n\n")
 set(WM_TEMPLATE_ENTRIES "")
 set(WM_FILE_IDX 0)
 set(WM_TMPL_IDX 0)
@@ -209,51 +209,51 @@ if(WM_WRITE_EMBED)
     file(WRITE "${WM_TEMPLATES_HEADER}" "${WM_EMBED_CODE}")
 endif()
 
-target_include_directories(webmake_lib
+target_include_directories(wmake_lib
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
     PRIVATE
         ${WM_GENERATED_DIR}
 )
 
-target_compile_features(webmake_lib PUBLIC cxx_std_23)
+target_compile_features(wmake_lib PUBLIC cxx_std_23)
 
-target_compile_definitions(webmake_lib
+target_compile_definitions(wmake_lib
     PUBLIC
-        WEBMAKE_VERSION="${PROJECT_VERSION}"
+        WMAKE_VERSION="${PROJECT_VERSION}"
         $<$<BOOL:${WIN32}>:NOMINMAX WIN32_LEAN_AND_MEAN>
 )
 
-target_compile_options(webmake_lib
+target_compile_options(wmake_lib
     PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>
         $<$<CXX_COMPILER_ID:MSVC>:/W4 /utf-8>
 )
 
-target_link_libraries(webmake_lib
+target_link_libraries(wmake_lib
     PRIVATE
-        webmake_cmark_gfm
-        webmake_tree_sitter
+        wmake_cmark_gfm
+        wmake_tree_sitter
         httplib::httplib
 )
 
-add_executable(webmake
+add_executable(wmake
     src/main.cpp
     src/init_ui.cpp
     src/serve_ui.cpp
 )
 
-target_compile_features(webmake PRIVATE cxx_std_23)
+target_compile_features(wmake PRIVATE cxx_std_23)
 
-target_compile_options(webmake
+target_compile_options(wmake
     PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>
         $<$<CXX_COMPILER_ID:MSVC>:/W4 /utf-8>
 )
 
-target_link_libraries(webmake
+target_link_libraries(wmake
     PRIVATE
-        webmake_lib
+        wmake_lib
         CLI11::CLI11
         ftxui::screen
         ftxui::dom
@@ -261,24 +261,24 @@ target_link_libraries(webmake
 )
 
 if(BUILD_TESTING)
-    add_executable(webmake_tests
-        tests/test_webmake.cpp
+    add_executable(wmake_tests
+        tests/test_wmake.cpp
     )
 
-    target_compile_features(webmake_tests PRIVATE cxx_std_23)
+    target_compile_features(wmake_tests PRIVATE cxx_std_23)
 
-    target_compile_options(webmake_tests
+    target_compile_options(wmake_tests
         PRIVATE
             $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>
             $<$<CXX_COMPILER_ID:MSVC>:/W4 /utf-8>
     )
 
-    target_link_libraries(webmake_tests
+    target_link_libraries(wmake_tests
         PRIVATE
-            webmake_lib
+            wmake_lib
             httplib::httplib
             doctest::doctest_with_main
     )
 
-    doctest_discover_tests(webmake_tests)
+    doctest_discover_tests(wmake_tests)
 endif()

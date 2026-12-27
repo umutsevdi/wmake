@@ -2,7 +2,7 @@
   src="/base.html"
   title="<wm-meta key='title' />"
   desc="<wm-meta key='desc' default='' />">
-  <a class="back-link" href="/blog/index.html">&larr; All posts</a>
+  <a class="back-link" href="/blog/">&larr; All posts</a>
   <article>
     <header class="article-header">
       <h1><wm-meta key="title" /></h1>
@@ -13,13 +13,18 @@
         <wm-if cond="exist" type="page" key="date">
           <time><wm-meta key="date" /></time>
         </wm-if>
+        <span>&middot; <wm-meta key="reading_time" /></span>
         <wm-if cond="exist" type="page" key="author">
           <span>&middot; <wm-meta key="author" /></span>
         </wm-if>
-        <wm-if cond="exist" type="page" key="tags">
-          <span class="tag"><wm-meta key="tags" /></span>
-        </wm-if>
       </div>
+      <wm-if cond="exist" type="page" key="tags">
+        <div class="tag-list">
+          <wm-iter type="tags">
+            <a class="tag" href="<wm-meta key='tag_url' />">#<wm-meta key="tag" /></a>
+          </wm-iter>
+        </div>
+      </wm-if>
     </header>
     <wm-toc min="2" max="3" />
     <div class="prose">

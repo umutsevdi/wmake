@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title><wm-meta key="title" default="__WM_SITE_TITLE__" /></title>
   <meta name="description" content="<wm-meta key='desc' default='' />">
+  <link rel="icon" type="image/svg+xml" href="/static/logo.svg">
   <link rel="stylesheet" href="/static/css/style.css">
   <script>
     (function () {
@@ -18,7 +19,7 @@
 <body>
   <header class="site-header">
     <div class="container">
-      <a class="brand" href="/">__WM_SITE_TITLE__</a>
+      <a class="brand" href="/"><img src="/static/logo.svg" alt="" width="64" height="24"><span>__WM_SITE_TITLE__</span></a>
       <button class="theme-toggle" type="button" id="theme-toggle" aria-label="Toggle theme">Theme</button>
     </div>
   </header>
@@ -29,7 +30,7 @@
   </main>
   <footer class="site-footer">
     <div class="container">
-      Built with <a href="https://github.com/">webmake</a>
+      Built with <a href="https://github.com/">wmake</a>
     </div>
   </footer>
   <script>

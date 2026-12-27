@@ -5,9 +5,9 @@ import { promisify } from "node:util";
 import { build } from "esbuild";
 
 const run = promisify(execFile);
-const outDir = process.env.WEBMAKE_OUT || "out";
+const outDir = process.env.WMAKE_OUT || "out";
 const staticOut = path.join(outDir, "static");
-const minify = process.env.WEBMAKE_MODE !== "serve";
+const minify = process.env.WMAKE_MODE !== "serve";
 
 await mkdir(staticOut, { recursive: true });
 

@@ -1,10 +1,11 @@
-#include "webmake.h"
+#include "wmake.h"
 
 #include <ftxui/component/component.hpp>
 #include <ftxui/component/event.hpp>
 #include <ftxui/component/screen_interactive.hpp>
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/color.hpp>
+#include <ftxui/screen/terminal.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -26,10 +27,10 @@ namespace wm {
 
 namespace {
 
-    constexpr int DASHBOARD_WIDTH  = 82;
-    constexpr int MAX_LOG_ENTRIES  = 6;
-    constexpr int MAX_DIAG_ENTRIES = 5;
-    constexpr int ANIM_TICK_MS     = 80;
+    constexpr int MIN_DASHBOARD_WIDTH = 60;
+    constexpr int MAX_LOG_ENTRIES     = 6;
+    constexpr int MAX_DIAG_ENTRIES    = 5;
+    constexpr int ANIM_TICK_MS        = 80;
 
     struct DashboardState {
         std::mutex mutex;
@@ -195,28 +196,71 @@ std::expected<void, std::string> run_serve_ui(const ServeOptions& options)
                 | ftxui::color(ftxui::Color::Green);
         }
 
+        auto brand = ftxui::hbox({
+            ftxui::text("w") | ftxui::dim | ftxui::underlined,
+            ftxui::text("M") | ftxui::bold | ftxui::underlined,
+            ftxui::text("ake") | ftxui::bold,
+            ftxui::text(std::format(" v{}", WMAKE_VERSION)) | ftxui::dim,
+        });
+
         ftxui::Elements sections;
         sections.push_back(ftxui::hbox({
-            ftxui::text("webmake") | ftxui::bold,
+            std::move(brand),
             ftxui::text("  "),
             std::move(status_badge),
             ftxui::text("  "),
             ftxui::text(url) | ftxui::color(ftxui::Color::Cyan)
                 | ftxui::underlined | ftxui::hyperlink(url),
-            ftxui::text("  " + options.build.input_dir.string()) | ftxui::dim,
             ftxui::filler(),
             ftxui::text("r rebuild") | ftxui::dim,
         }));
 
         if (!report.ok) {
             sections.push_back(ftxui::separatorEmpty());
-            sections.push_back(ftxui::text("Errors") | ftxui::bold
+            sections.push_back(ftxui::text("Error") | ftxui::bold
                 | ftxui::color(ftxui::Color::Red));
-            sections.push_back(ftxui::hbox({
-                ftxui::text("  "),
-                ftxui::paragraph(report.error)
-                    | ftxui::color(ftxui::Color::Red),
-            }));
+            std::size_t pos   = 0;
+            bool first_line   = true;
+            const auto& err_s = report.error;
+            while (pos <= err_s.size()) {
+                const std::size_t nl   = err_s.find('\n', pos);
+                const std::string line = (nl == std::string::npos)
+                    ? err_s.substr(pos)
+                    : err_s.substr(pos, nl - pos);
+                ftxui::Element el;
+                const auto is_caret_line = [](std::string_view l) {
+                    const std::size_t bar = l.find('|');
+                    if (bar == std::string_view::npos || !l.starts_with("  ")) {
+                        return false;
+                    }
+                    const std::string_view after = l.substr(bar + 1);
+                    const std::size_t caret      = after.find('^');
+                    return caret != std::string_view::npos
+                        && after.find_first_not_of(" \t^")
+                        == std::string_view::npos;
+                };
+                if (first_line) {
+                    el = ftxui::paragraph(line)
+                        | ftxui::color(ftxui::Color::Red) | ftxui::bold
+                        | ftxui::flex;
+                } else if (line.starts_with("  hint:")) {
+                    el = ftxui::paragraph(line)
+                        | ftxui::color(ftxui::Color::Cyan) | ftxui::flex;
+                } else if (line.starts_with("> ") || is_caret_line(line)) {
+                    el = ftxui::text(line) | ftxui::color(ftxui::Color::Red);
+                } else {
+                    el = ftxui::text(line) | ftxui::dim;
+                }
+                sections.push_back(ftxui::hbox({
+                    ftxui::text("  "),
+                    std::move(el),
+                }));
+                first_line = false;
+                if (nl == std::string::npos) {
+                    break;
+                }
+                pos = nl + 1;
+            }
         } else if (!report.stats.warnings.empty()) {
             sections.push_back(ftxui::separatorEmpty());
             sections.push_back(ftxui::text("Warnings") | ftxui::bold
@@ -226,8 +270,8 @@ std::expected<void, std::string> run_serve_ui(const ServeOptions& options)
             for (std::size_t i = 0; i < shown; ++i) {
                 sections.push_back(ftxui::hbox({
                     ftxui::text("  "),
-                    ftxui::text(report.stats.warnings[i])
-                        | ftxui::color(ftxui::Color::Yellow),
+                    ftxui::paragraph(report.stats.warnings[i])
+                        | ftxui::color(ftxui::Color::Yellow) | ftxui::flex,
                 }));
             }
             if (report.stats.warnings.size() > shown) {
@@ -258,6 +302,9 @@ std::expected<void, std::string> run_serve_ui(const ServeOptions& options)
         sections.push_back(ftxui::vbox(std::move(req_rows))
             | ftxui::size(ftxui::HEIGHT, ftxui::EQUAL, MAX_LOG_ENTRIES));
 
+        const int term_width
+            = std::max(MIN_DASHBOARD_WIDTH, ftxui::Terminal::Size().dimx);
+
         return ftxui::vbox({
                    ftxui::separatorEmpty(),
                    ftxui::hbox({ ftxui::text("  "),
@@ -265,7 +312,7 @@ std::expected<void, std::string> run_serve_ui(const ServeOptions& options)
                        ftxui::text("  ") }),
                    ftxui::separatorEmpty(),
                })
-            | ftxui::size(ftxui::WIDTH, ftxui::EQUAL, DASHBOARD_WIDTH);
+            | ftxui::size(ftxui::WIDTH, ftxui::EQUAL, term_width);
     });
 
     auto root = ftxui::CatchEvent(renderer, [&](const ftxui::Event& event) {

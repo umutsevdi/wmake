@@ -1,11 +1,11 @@
 ---
 title: Hello World
-desc: Welcome to your new webmake site
+desc: Welcome to your new wmake site
 date: 2026-01-01
 tags: intro
 ---
 
-Welcome to your new **webmake** site.
+Welcome to your new **wmake** site.
 
 Add Markdown files inside `src/pages/blog/` and they automatically render through `src/pages/blog/[each].html`, appear on the blog index, and publish to `/rss.xml` and `/sitemap.xml`.
 
@@ -15,4 +15,4 @@ Add Markdown files inside `src/pages/blog/` and they automatically render throug
 </wm-iter>
 ```
 
-Check out the [User Guide](/blog/user-guide.html) post for a full walkthrough of layouts, components, conditionals, and feeds.
+Check out the [User Guide](/blog/user-guide/) post for a full walkthrough of layouts, components, conditionals, and feeds.
