@@ -28,6 +28,12 @@ struct FrontmatterResult {
     std::string_view body;
 };
 
+struct HeadingEntry {
+    int level = 1;
+    std::string id;
+    std::string text;
+};
+
 struct MarkdownDoc {
     std::filesystem::path rel_path;
     std::filesystem::path rel_dir;
@@ -36,6 +42,7 @@ struct MarkdownDoc {
     std::string url;
     std::unordered_map<std::string, std::string> meta;
     std::string html;
+    std::vector<HeadingEntry> headings;
 };
 
 enum EscapeMode : std::uint8_t {
@@ -48,6 +55,16 @@ enum BuildMode : std::uint8_t {
     BUILD_SERVE,
 };
 
+struct PaginationState {
+    std::size_t page_index = 0;
+    std::size_t per_page   = 0;
+};
+
+struct PaginationSpec {
+    std::size_t per_page    = 0;
+    std::size_t total_items = 0;
+};
+
 struct RenderContext {
     const std::vector<MarkdownDoc>& docs;
     const ComponentMap& components;
@@ -57,6 +74,8 @@ struct RenderContext {
     EscapeMode escape_mode             = ESCAPE_HTML;
     std::string source_name            = "";
     std::filesystem::path input_dir    = ".";
+    PaginationState pagination         = { };
+    std::string tag_filter             = "";
 };
 
 struct BuildOptions {
@@ -64,6 +83,7 @@ struct BuildOptions {
     std::filesystem::path output_dir = "out";
     std::size_t threads              = 0;
     bool run_npm                     = true;
+    bool include_drafts              = false;
     BuildMode mode                   = BUILD_PROD;
 };
 
@@ -74,6 +94,7 @@ struct BuildStats {
     std::size_t regular_pages = 0;
     std::size_t each_pages    = 0;
     std::size_t list_pages    = 0;
+    std::size_t tag_pages     = 0;
     std::size_t post_pages    = 0;
     std::size_t pruned_files  = 0;
     std::vector<std::string> warnings;
@@ -246,6 +267,10 @@ void print_ok(std::string_view message);
 [[nodiscard]] std::expected<std::string, std::string> fetch_url(
     std::string_view url);
 
+[[nodiscard]] std::string slugify(std::string_view text);
+
+[[nodiscard]] std::vector<std::string> split_tags(std::string_view raw);
+
 [[nodiscard]] FrontmatterResult parse_frontmatter(std::string_view raw);
 
 [[nodiscard]] std::string render_markdown(std::string_view body);
@@ -253,6 +278,9 @@ void print_ok(std::string_view message);
 [[nodiscard]] std::expected<MarkdownDoc, std::string> load_markdown_doc(
     const std::filesystem::path& abs_path,
     const std::filesystem::path& pages_root);
+
+[[nodiscard]] PaginationSpec inspect_pagination(
+    std::string_view html, const RenderContext& ctx);
 
 [[nodiscard]] std::expected<std::string, std::string> render_html_template(
     std::string_view html, const RenderContext& ctx);

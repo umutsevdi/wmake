@@ -5,6 +5,7 @@
 #include <cmark-gfm.h>
 
 #include <array>
+#include <cctype>
 #include <cstddef>
 #include <cstdlib>
 #include <expected>
@@ -17,6 +18,7 @@
 #include <system_error>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace wm {
 
@@ -63,7 +65,210 @@ namespace {
             [] { cmark_gfm_core_extensions_ensure_registered(); });
     }
 
+    struct RenderedMarkdown {
+        std::string html;
+        std::vector<HeadingEntry> headings;
+    };
+
+    std::string extract_heading_text(cmark_node* heading)
+    {
+        std::string out;
+        auto free_iter = [](cmark_iter* it) noexcept { cmark_iter_free(it); };
+        std::unique_ptr<cmark_iter, decltype(free_iter)> iter(
+            cmark_iter_new(heading), free_iter);
+        cmark_event_type ev = CMARK_EVENT_NONE;
+        while ((ev = cmark_iter_next(iter.get())) != CMARK_EVENT_DONE) {
+            if (ev != CMARK_EVENT_ENTER) {
+                continue;
+            }
+            cmark_node* cur      = cmark_iter_get_node(iter.get());
+            const auto node_type = cmark_node_get_type(cur);
+            if (node_type == CMARK_NODE_TEXT || node_type == CMARK_NODE_CODE) {
+                const char* lit = cmark_node_get_literal(cur);
+                if (lit != nullptr) {
+                    out.append(lit);
+                }
+            } else if (node_type == CMARK_NODE_SOFTBREAK
+                || node_type == CMARK_NODE_LINEBREAK) {
+                out.push_back(' ');
+            }
+        }
+        return out;
+    }
+
+    std::vector<HeadingEntry> collect_headings(cmark_node* document)
+    {
+        std::vector<HeadingEntry> headings;
+        std::unordered_map<std::string, std::size_t> slug_counts;
+
+        auto free_iter = [](cmark_iter* it) noexcept { cmark_iter_free(it); };
+        std::unique_ptr<cmark_iter, decltype(free_iter)> iter(
+            cmark_iter_new(document), free_iter);
+
+        cmark_event_type ev = CMARK_EVENT_NONE;
+        while ((ev = cmark_iter_next(iter.get())) != CMARK_EVENT_DONE) {
+            if (ev != CMARK_EVENT_ENTER) {
+                continue;
+            }
+            cmark_node* node = cmark_iter_get_node(iter.get());
+            if (cmark_node_get_type(node) != CMARK_NODE_HEADING) {
+                continue;
+            }
+
+            const int level  = cmark_node_get_heading_level(node);
+            std::string text = extract_heading_text(node);
+            std::string base = slugify(text);
+            if (base.empty()) {
+                base = "section";
+            }
+
+            std::string id    = base;
+            std::size_t& seen = slug_counts[base];
+            ++seen;
+            if (seen > 1) {
+                id = base + "-" + std::to_string(seen);
+            }
+
+            headings.push_back(
+                HeadingEntry { level, std::move(id), std::move(text) });
+        }
+
+        return headings;
+    }
+
+    std::string inject_heading_ids(
+        std::string_view html, const std::vector<HeadingEntry>& headings)
+    {
+        if (headings.empty()) {
+            return std::string(html);
+        }
+
+        std::string out;
+        out.reserve(html.size() + headings.size() * 24);
+
+        std::size_t cursor  = 0;
+        std::size_t h_index = 0;
+
+        while (cursor < html.size() && h_index < headings.size()) {
+            const std::size_t lt = html.find('<', cursor);
+            if (lt == std::string_view::npos) {
+                break;
+            }
+
+            const HeadingEntry& h = headings[h_index];
+            const char level_ch   = static_cast<char>('0' + h.level);
+            if (lt + 3 < html.size() && html[lt + 1] == 'h'
+                && html[lt + 2] == level_ch && html[lt + 3] == '>') {
+                out.append(html.data() + cursor, lt + 3 - cursor);
+                out.append(" id=\"");
+                out.append(h.id);
+                out.append("\">");
+                cursor = lt + 4;
+                ++h_index;
+                continue;
+            }
+
+            out.append(html.data() + cursor, lt + 1 - cursor);
+            cursor = lt + 1;
+        }
+
+        if (cursor < html.size()) {
+            out.append(html.data() + cursor, html.size() - cursor);
+        }
+        return out;
+    }
+
+    RenderedMarkdown render_markdown_full(std::string_view body)
+    {
+        ensure_extensions_registered();
+
+        constexpr int CMARK_OPTIONS = CMARK_OPT_DEFAULT | CMARK_OPT_UNSAFE;
+
+        auto free_parser
+            = [](cmark_parser* p) noexcept { cmark_parser_free(p); };
+        auto free_node = [](cmark_node* n) noexcept { cmark_node_free(n); };
+        auto free_cstr = [](char* s) noexcept { std::free(s); };
+
+        std::unique_ptr<cmark_parser, decltype(free_parser)> parser(
+            cmark_parser_new(CMARK_OPTIONS), free_parser);
+        if (!parser) {
+            throw std::runtime_error("Failed to create cmark-gfm parser");
+        }
+
+        for (const char* ext_name : DEFAULT_EXTENSIONS) {
+            cmark_syntax_extension* ext = cmark_find_syntax_extension(ext_name);
+            if (ext != nullptr) {
+                cmark_parser_attach_syntax_extension(parser.get(), ext);
+            }
+        }
+
+        cmark_parser_feed(parser.get(), body.data(), body.size());
+
+        std::unique_ptr<cmark_node, decltype(free_node)> document(
+            cmark_parser_finish(parser.get()), free_node);
+        if (!document) {
+            throw std::runtime_error("Failed to parse markdown document");
+        }
+
+        auto headings = collect_headings(document.get());
+
+        std::unique_ptr<char, decltype(free_cstr)> rendered(
+            cmark_render_html(document.get(), CMARK_OPTIONS,
+                cmark_parser_get_syntax_extensions(parser.get())),
+            free_cstr);
+        if (!rendered) {
+            throw std::runtime_error("Failed to render markdown document");
+        }
+
+        RenderedMarkdown out;
+        out.html     = inject_heading_ids(rendered.get(), headings);
+        out.headings = std::move(headings);
+        return out;
+    }
+
 } // namespace
+
+std::string slugify(std::string_view text)
+{
+    std::string out;
+    out.reserve(text.size());
+    bool prev_dash = false;
+    for (const unsigned char ch : text) {
+        if (std::isalnum(ch) != 0) {
+            out.push_back(static_cast<char>(std::tolower(ch)));
+            prev_dash = false;
+        } else if (ch == ' ' || ch == '-' || ch == '_' || ch == '/'
+            || ch == '.') {
+            if (!out.empty() && !prev_dash) {
+                out.push_back('-');
+                prev_dash = true;
+            }
+        }
+    }
+    while (!out.empty() && out.back() == '-') {
+        out.pop_back();
+    }
+    return out;
+}
+
+std::vector<std::string> split_tags(std::string_view raw)
+{
+    std::vector<std::string> tags;
+    while (!raw.empty()) {
+        const std::size_t comma = raw.find(',');
+        const std::string_view part
+            = comma == std::string_view::npos ? raw : raw.substr(0, comma);
+        const std::string_view trimmed = trim_sv(part);
+        if (!trimmed.empty()) {
+            tags.emplace_back(trimmed);
+        }
+        if (comma == std::string_view::npos) {
+            break;
+        }
+        raw.remove_prefix(comma + 1);
+    }
+    return tags;
+}
 
 FrontmatterResult parse_frontmatter(std::string_view raw)
 {
@@ -122,44 +327,7 @@ FrontmatterResult parse_frontmatter(std::string_view raw)
 
 std::string render_markdown(std::string_view body)
 {
-    ensure_extensions_registered();
-
-    constexpr int CMARK_OPTIONS = CMARK_OPT_DEFAULT | CMARK_OPT_UNSAFE;
-
-    auto free_parser = [](cmark_parser* p) noexcept { cmark_parser_free(p); };
-    auto free_node   = [](cmark_node* n) noexcept { cmark_node_free(n); };
-    auto free_cstr   = [](char* s) noexcept { std::free(s); };
-
-    std::unique_ptr<cmark_parser, decltype(free_parser)> parser(
-        cmark_parser_new(CMARK_OPTIONS), free_parser);
-    if (!parser) {
-        throw std::runtime_error("Failed to create cmark-gfm parser");
-    }
-
-    for (const char* ext_name : DEFAULT_EXTENSIONS) {
-        cmark_syntax_extension* ext = cmark_find_syntax_extension(ext_name);
-        if (ext != nullptr) {
-            cmark_parser_attach_syntax_extension(parser.get(), ext);
-        }
-    }
-
-    cmark_parser_feed(parser.get(), body.data(), body.size());
-
-    std::unique_ptr<cmark_node, decltype(free_node)> document(
-        cmark_parser_finish(parser.get()), free_node);
-    if (!document) {
-        throw std::runtime_error("Failed to parse markdown document");
-    }
-
-    std::unique_ptr<char, decltype(free_cstr)> rendered(
-        cmark_render_html(document.get(), CMARK_OPTIONS,
-            cmark_parser_get_syntax_extensions(parser.get())),
-        free_cstr);
-    if (!rendered) {
-        throw std::runtime_error("Failed to render markdown document");
-    }
-
-    return std::string(rendered.get());
+    return render_markdown_full(body).html;
 }
 
 std::expected<MarkdownDoc, std::string> load_markdown_doc(
@@ -187,6 +355,7 @@ std::expected<MarkdownDoc, std::string> load_markdown_doc(
     url_path.replace_extension(".html");
 
     auto [meta, body] = parse_frontmatter(*raw);
+    auto rendered     = render_markdown_full(body);
 
     MarkdownDoc doc;
     doc.rel_path = rel_path;
@@ -197,7 +366,8 @@ std::expected<MarkdownDoc, std::string> load_markdown_doc(
     doc.meta     = std::move(meta);
     doc.meta.try_emplace("url", doc.url);
     doc.meta.try_emplace("slug", doc.slug);
-    doc.html = render_markdown(body);
+    doc.html     = std::move(rendered.html);
+    doc.headings = std::move(rendered.headings);
 
     return doc;
 }

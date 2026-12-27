@@ -50,7 +50,8 @@ Any other file type inside `src/` (such as `src/main.ts` or `src/styles.css`) is
 | `static/img/logo.png` | `out/static/img/logo.png` | Copied verbatim |
 | `src/pages/about.html` | `out/about.html` | Rendered with `<wm-*>` tags |
 | `src/pages/blog/[each].html` + `src/pages/blog/post.md` | `out/blog/post.html` | `[each].html` applies to `.md` files in the **same folder** |
-| `src/pages/blog/[list].html` | `out/blog/index.html` | Cannot coexist with `src/pages/blog/index.html` |
+| `src/pages/blog/[list].html` | `out/blog/index.html` | Cannot coexist with `src/pages/blog/index.html`; supports `paginate="N"` (`2.html`, `3.html`, …) |
+| `src/pages/tags/[tag].html` | `out/tags/<tag>.html` | Generates one page per unique tag in frontmatter `tags:` |
 | `src/pages/sitemap[post].xml` | `out/sitemap.xml` | Runs after main pages; iterates files in `out/` |
 
 Two built-in safety guards prevent silent mistakes:
@@ -106,6 +107,7 @@ When `webmake` builds `out/about.html`:
 - **Attributes inside attributes**: You can pass `<wm-meta>` or `<wm-getenv>` inside component attributes, like `<wm-comp src="/base.html" title="<wm-meta key='title' />">`. They are evaluated in the **caller's** scope before being passed into the component.
 - **Slot scoping**: Content passed to `<wm-comp-body />` keeps the **caller's** scope. If a component `outer` passes `<wm-meta key="title" />` into `inner`'s body, it reads `outer`'s `title`—not `inner`'s.
 - **Escaping**: In `.html` and `.xml` outputs, `<wm-meta>` automatically escapes `&`, `<`, `>`, `"`, and `'` so quotes in a title never break HTML attributes or XML. Pass `raw="true"` if you explicitly want unescaped HTML.
+- **Named slots**: A layout can declare additional named slots with `<wm-comp-body name="head" />` and callers can fill them with `<wm-slot name="head">...</wm-slot>` (for example, page-specific CSS or `<meta>` tags).
 - **Cycle protection**: Circular includes (`a.html` -> `b.html` -> `a.html`) fail the build cleanly with `file:line:col`.
 
 ---
@@ -131,9 +133,12 @@ Write standard **GitHub Flavored Markdown** here: headings, lists,
 fenced code blocks, tables, blockquotes, ~~strikethrough~~, and task lists.
 ```
 
-In addition to your custom frontmatter keys, `webmake` automatically generates two keys for every Markdown file:
+In addition to your custom frontmatter keys, `webmake` automatically generates computed keys for every Markdown file:
 - **`url`** — the output URL (e.g., `/blog/my-first-post.html`)
 - **`slug`** — the filename without extension (e.g., `my-first-post`)
+- **`prev_url` / `prev_title`** and **`next_url` / `next_title`** — links to adjacent posts in the same folder (ordered chronologically by `date`)
+- **Heading anchors & `<wm-toc />`** — Markdown headings automatically get unique `id="..."` attributes, and `<wm-toc min="2" max="4" />` renders a table of contents for the active post.
+- **Drafts** — setting `draft: true` in frontmatter hides the post from `webmake build` (and from `[list]`, `[tag]`, RSS, and sitemaps) while still showing it during `webmake serve` (or `webmake build --drafts`).
 
 ### 2. Define the per-post template (`[each].html`)
 
@@ -210,6 +215,7 @@ Scan nested subdirectories (e.g., `src/pages/blog/2026/*.md`):
 | `ignore` | *(empty)* | Comma-separated glob patterns to exclude |
 | `sort` | *(path asc)* | Frontmatter key ascending (`date`) or descending (`-date`) |
 | `limit` | *(unlimited)* | Maximum items to emit (applied **after** `sort`) |
+| `paginate` | *(off)* | On `[list].html`, splits items across `index.html`, `2.html`, … and exposes `page_num`, `page_count`, `prev_page_url`, `next_page_url` |
 
 ---
 
@@ -348,10 +354,12 @@ Run `webmake build` for production—this sets `WEBMAKE_MODE=build` (so the `ful
 
 | Tag | Purpose |
 | --- | --- |
-| `<wm-md />` | Insert rendered Markdown HTML |
+| `<wm-md />` | Insert rendered Markdown HTML (with auto heading `id`s) |
+| `<wm-toc [min="2"] [max="4"] />` | Insert table of contents from Markdown headings |
 | `<wm-meta key="..." [type="comp\|page"] [default="..."] [raw="true"] />` | Insert component or page metadata |
 | `<wm-comp src="..." [arg="..."]>...</wm-comp>` | Invoke a component/layout from `src/comp/` |
-| `<wm-comp-body />` | Insert caller's inner HTML inside a component |
+| `<wm-comp-body [name="..."] />` | Insert caller's default or named slot inside a component |
+| `<wm-slot name="...">...</wm-slot>` | Fill a named slot when invoking `<wm-comp>` |
 | `<wm-iter [src] [depth] [accept] [ignore] [sort] [limit]>...</wm-iter>` | Repeat block per matching file |
 | `<wm-if cond="exist\|eq\|neq\|match" type="page\|comp\|env" key="..." [value="..."]>` | Conditional block |
 | `<wm-else>...</wm-else>` | Optional fallback inside `<wm-if>` |

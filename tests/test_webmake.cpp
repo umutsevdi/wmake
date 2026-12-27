@@ -890,3 +890,174 @@ TEST_CASE("wm-fetch injects local files, HTTP URLs, and fallbacks")
     srv_thread.join();
     std::filesystem::remove_all(root);
 }
+
+TEST_CASE("heading anchors and wm-toc generate unique ids and nav links")
+{
+    const auto root
+        = std::filesystem::temp_directory_path() / "webmake_test_toc";
+    std::filesystem::remove_all(root);
+
+    const auto site = root / "site";
+    const auto out  = root / "out";
+
+    write_file(site / "src/pages/docs/[each].html",
+        "<wm-toc min=\"2\" max=\"3\" /><main><wm-md /></main>");
+    write_file(site / "src/pages/docs/guide.md",
+        "---\ntitle: Guide\n---\n"
+        "# Top Title\n\n"
+        "## Getting Started\n\n"
+        "### Setup\n\n"
+        "## Getting Started\n\n"
+        "#### Ignored H4\n");
+
+    wm::BuildOptions opts;
+    opts.input_dir  = site;
+    opts.output_dir = out;
+
+    const auto res = wm::build_site(opts);
+    REQUIRE(res.has_value());
+
+    const std::string html = read_all(out / "docs/guide.html");
+    CHECK(
+        html.find("<h1 id=\"top-title\">Top Title</h1>") != std::string::npos);
+    CHECK(html.find("<h2 id=\"getting-started\">Getting Started</h2>")
+        != std::string::npos);
+    CHECK(html.find("<h3 id=\"setup\">Setup</h3>") != std::string::npos);
+    CHECK(html.find("<h2 id=\"getting-started-2\">Getting Started</h2>")
+        != std::string::npos);
+    CHECK(html.find("href=\"#getting-started\"") != std::string::npos);
+    CHECK(html.find("href=\"#getting-started-2\"") != std::string::npos);
+    CHECK(html.find("href=\"#setup\"") != std::string::npos);
+    CHECK(html.find("href=\"#top-title\"") == std::string::npos);
+    CHECK(html.find("href=\"#ignored-h4\"") == std::string::npos);
+
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("named slots inject separate regions while keeping caller scope")
+{
+    const std::vector<wm::MarkdownDoc> docs;
+    const wm::ComponentMap comps = {
+        { "base.html",
+            "<head><wm-comp-body name=\"head\" /></head>"
+            "<main><wm-comp-body /></main>"
+            "<footer><wm-comp-body name=\"foot\" /></footer>" },
+    };
+
+    const wm::RenderContext ctx { docs, comps, ".", nullptr };
+    const auto rendered = wm::render_html_template(
+        "<wm-comp src=\"/base.html\">"
+        "<wm-slot name=\"head\"><link rel=\"stylesheet\" "
+        "href=\"/a.css\"></wm-slot>"
+        "<h1>Body</h1>"
+        "<wm-slot name=\"foot\"><p>End</p></wm-slot>"
+        "</wm-comp>",
+        ctx);
+    REQUIRE(rendered.has_value());
+    CHECK(*rendered
+        == "<head><link rel=\"stylesheet\" href=\"/a.css\"></head>"
+           "<main><h1>Body</h1></main>"
+           "<footer><p>End</p></footer>");
+}
+
+TEST_CASE("drafts, prev/next, list pagination, and [tag].html work end-to-end")
+{
+    const auto root
+        = std::filesystem::temp_directory_path() / "webmake_test_blog_extras";
+    std::filesystem::remove_all(root);
+
+    const auto site = root / "site";
+    const auto out  = root / "out";
+
+    write_file(site / "src/pages/blog/[each].html",
+        "<h1><wm-meta key=\"title\" /></h1>"
+        "<wm-if cond=\"exist\" type=\"page\" key=\"prev_url\">"
+        "<a class=\"prev\" href=\"<wm-meta key='prev_url' />\"><wm-meta "
+        "key=\"prev_title\" /></a>"
+        "</wm-if>"
+        "<wm-if cond=\"exist\" type=\"page\" key=\"next_url\">"
+        "<a class=\"next\" href=\"<wm-meta key='next_url' />\"><wm-meta "
+        "key=\"next_title\" /></a>"
+        "</wm-if>");
+
+    write_file(site / "src/pages/blog/[list].html",
+        "<p><wm-meta key=\"page_num\" />/<wm-meta key=\"page_count\" /></p>"
+        "<ul><wm-iter sort=\"-date\" paginate=\"2\">"
+        "<li><wm-meta key=\"slug\" /></li>"
+        "</wm-iter></ul>"
+        "<wm-if cond=\"exist\" type=\"page\" key=\"prev_page_url\">"
+        "<a rel=\"prev\" href=\"<wm-meta key='prev_page_url' />\">prev</a>"
+        "</wm-if>"
+        "<wm-if cond=\"exist\" type=\"page\" key=\"next_page_url\">"
+        "<a rel=\"next\" href=\"<wm-meta key='next_page_url' />\">next</a>"
+        "</wm-if>");
+
+    write_file(site / "src/pages/tags/[tag].html",
+        "<h1>#<wm-meta key=\"tag\" /> (<wm-meta key=\"tag_count\" />)</h1>"
+        "<ul><wm-iter src=\"/\" depth=\"0\" sort=\"-date\">"
+        "<li><wm-meta key=\"slug\" /></li>"
+        "</wm-iter></ul>");
+
+    write_file(site / "src/pages/sitemap[post].xml",
+        "<urls><wm-iter src=\".\" depth=\"0\" accept=\"*.html\">"
+        "<u href=\"<wm-meta key='url' />\" />"
+        "</wm-iter></urls>");
+
+    write_file(site / "src/pages/blog/p1.md",
+        "---\ntitle: One\ndate: 2026-01-01\ntags: cpp, web\n---\nA\n");
+    write_file(site / "src/pages/blog/p2.md",
+        "---\ntitle: Two\ndate: 2026-01-02\ntags: cpp\n---\nB\n");
+    write_file(site / "src/pages/blog/p3.md",
+        "---\ntitle: Three\ndate: 2026-01-03\ntags: web\n---\nC\n");
+    write_file(site / "src/pages/blog/wip.md",
+        "---\ntitle: Secret\ndate: 2026-01-04\ndraft: true\ntags: "
+        "secret\n---\nD\n");
+
+    wm::BuildOptions opts;
+    opts.input_dir      = site;
+    opts.output_dir     = out;
+    opts.include_drafts = false;
+
+    const auto prod = wm::build_site(opts);
+    REQUIRE(prod.has_value());
+    CHECK(prod->each_pages == 3);
+    CHECK(prod->list_pages == 2);
+    CHECK(prod->tag_pages == 2);
+    CHECK_FALSE(std::filesystem::exists(out / "blog/wip.html"));
+    CHECK_FALSE(std::filesystem::exists(out / "tags/secret.html"));
+
+    const std::string p2_html = read_all(out / "blog/p2.html");
+    CHECK(p2_html.find("href=\"/blog/p1.html\"") != std::string::npos);
+    CHECK(p2_html.find("href=\"/blog/p3.html\"") != std::string::npos);
+
+    const std::string page1 = read_all(out / "blog/index.html");
+    CHECK(page1.find("<p>1/2</p>") != std::string::npos);
+    CHECK(page1.find("<li>p3</li>") != std::string::npos);
+    CHECK(page1.find("<li>p2</li>") != std::string::npos);
+    CHECK(page1.find("<li>p1</li>") == std::string::npos);
+    CHECK(page1.find("href=\"/blog/2.html\"") != std::string::npos);
+
+    const std::string page2 = read_all(out / "blog/2.html");
+    CHECK(page2.find("<p>2/2</p>") != std::string::npos);
+    CHECK(page2.find("<li>p1</li>") != std::string::npos);
+    CHECK(page2.find("href=\"/blog/index.html\"") != std::string::npos);
+
+    const std::string tag_cpp = read_all(out / "tags/cpp.html");
+    CHECK(tag_cpp.find("#cpp (2)") != std::string::npos);
+    CHECK(tag_cpp.find("<li>p2</li>") != std::string::npos);
+    CHECK(tag_cpp.find("<li>p1</li>") != std::string::npos);
+    CHECK(tag_cpp.find("<li>p3</li>") == std::string::npos);
+
+    const std::string sitemap = read_all(out / "sitemap.xml");
+    CHECK(sitemap.find("/blog/2.html") != std::string::npos);
+    CHECK(sitemap.find("/tags/cpp.html") != std::string::npos);
+
+    opts.include_drafts = true;
+    const auto dev      = wm::build_site(opts);
+    REQUIRE(dev.has_value());
+    CHECK(dev->each_pages == 4);
+    CHECK(std::filesystem::exists(out / "blog/wip.html"));
+    CHECK(std::filesystem::exists(out / "tags/secret.html"));
+
+    std::filesystem::remove_all(root);
+}

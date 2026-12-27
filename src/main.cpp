@@ -30,6 +30,8 @@ void add_build_options(CLI::App* cmd, wm::BuildOptions& options, bool& skip_npm)
            "-j,--jobs", options.threads, "Worker thread count (0=auto)")
         ->default_val(0);
     cmd->add_flag(
+        "--drafts", options.include_drafts, "Include draft: true posts");
+    cmd->add_flag(
         "--no-npm", skip_npm, "Skip npm install and npm hook scripts");
 }
 

@@ -403,8 +403,9 @@ namespace {
         const auto t0 = std::chrono::steady_clock::now();
         std::expected<BuildStats, std::string> res;
         {
-            BuildOptions build_opts = options.build;
-            build_opts.mode         = BUILD_SERVE;
+            BuildOptions build_opts   = options.build;
+            build_opts.mode           = BUILD_SERVE;
+            build_opts.include_drafts = true;
             std::unique_lock lock(state.io_mutex);
             res = build_site(build_opts);
             if (res) {

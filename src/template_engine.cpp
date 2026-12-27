@@ -28,10 +28,12 @@ namespace {
     enum TagKind : std::uint8_t {
         TAG_NONE,
         TAG_MD,
+        TAG_TOC,
         TAG_META,
         TAG_ITER,
         TAG_COMP,
         TAG_COMP_BODY,
+        TAG_SLOT,
         TAG_GETENV,
         TAG_FETCH,
         TAG_IF,
@@ -60,6 +62,9 @@ namespace {
         if (name == "wm-md") {
             return TAG_MD;
         }
+        if (name == "wm-toc") {
+            return TAG_TOC;
+        }
         if (name == "wm-meta") {
             return TAG_META;
         }
@@ -71,6 +76,9 @@ namespace {
         }
         if (name == "wm-comp-body") {
             return TAG_COMP_BODY;
+        }
+        if (name == "wm-slot") {
+            return TAG_SLOT;
         }
         if (name == "wm-getenv") {
             return TAG_GETENV;
@@ -385,10 +393,41 @@ namespace {
         return depth;
     }
 
+    bool doc_has_tag(const MarkdownDoc& doc, std::string_view tag_slug)
+    {
+        const auto it = doc.meta.find("tags");
+        if (it == doc.meta.end()) {
+            return false;
+        }
+        for (const std::string& raw_tag : split_tags(it->second)) {
+            if (slugify(raw_tag) == tag_slug) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::size_t parse_size_attr(TSNode open_tag, std::string_view src,
+        std::string_view attr_name, std::size_t fallback) noexcept
+    {
+        const auto attr = find_attribute(open_tag, src, attr_name);
+        if (!attr.has_value()) {
+            return fallback;
+        }
+        std::size_t parsed   = fallback;
+        const auto [ptr, ec] = std::from_chars(
+            attr->data(), attr->data() + attr->size(), parsed);
+        if (ec == std::errc { } && ptr == attr->data() + attr->size()) {
+            return parsed;
+        }
+        return fallback;
+    }
+
     std::vector<const MarkdownDoc*> select_iter_docs(
         const std::vector<MarkdownDoc>& docs,
         const std::filesystem::path& current_dir, TSNode open_tag,
-        std::string_view src)
+        std::string_view src, std::string_view tag_filter,
+        PaginationState pagination)
     {
         std::filesystem::path base_dir = current_dir;
         if (const auto src_attr = find_attribute(open_tag, src, "src")) {
@@ -402,16 +441,8 @@ namespace {
         }
         base_dir = normalize_rel_dir(base_dir);
 
-        std::size_t max_depth = 1;
-        if (const auto depth_attr = find_attribute(open_tag, src, "depth")) {
-            std::size_t parsed   = 1;
-            const auto [ptr, ec] = std::from_chars(depth_attr->data(),
-                depth_attr->data() + depth_attr->size(), parsed);
-            if (ec == std::errc { }
-                && ptr == depth_attr->data() + depth_attr->size()) {
-                max_depth = parsed;
-            }
-        }
+        const std::size_t max_depth
+            = parse_size_attr(open_tag, src, "depth", 1);
 
         const std::string_view accept
             = find_attribute(open_tag, src, "accept").value_or("*.md");
@@ -427,6 +458,10 @@ namespace {
                 continue;
             }
             if (max_depth > 0 && *d > max_depth) {
+                continue;
+            }
+
+            if (!tag_filter.empty() && !doc_has_tag(doc, tag_filter)) {
                 continue;
             }
 
@@ -464,19 +499,34 @@ namespace {
                 });
         }
 
-        if (const auto limit_attr = find_attribute(open_tag, src, "limit")) {
-            std::size_t limit    = 0;
-            const auto [ptr, ec] = std::from_chars(limit_attr->data(),
-                limit_attr->data() + limit_attr->size(), limit);
-            if (ec == std::errc { }
-                && ptr == limit_attr->data() + limit_attr->size() && limit > 0
-                && matched.size() > limit) {
-                matched.resize(limit);
+        const std::size_t limit = parse_size_attr(open_tag, src, "limit", 0);
+        if (limit > 0 && matched.size() > limit) {
+            matched.resize(limit);
+        }
+
+        const std::size_t per_page
+            = parse_size_attr(open_tag, src, "paginate", 0);
+        if (per_page > 0 && pagination.per_page > 0) {
+            const std::size_t start_idx
+                = pagination.page_index * pagination.per_page;
+            if (start_idx >= matched.size()) {
+                matched.clear();
+            } else {
+                const std::size_t end_idx
+                    = std::min(matched.size(), start_idx + pagination.per_page);
+                matched.assign(
+                    matched.begin() + static_cast<std::ptrdiff_t>(start_idx),
+                    matched.begin() + static_cast<std::ptrdiff_t>(end_idx));
             }
         }
 
         return matched;
     }
+
+    struct NamedSlotContent {
+        std::string html;
+        std::uint32_t base_line = 0;
+    };
 
     struct RenderScope {
         std::filesystem::path current_dir;
@@ -486,6 +536,7 @@ namespace {
         std::string slot_file;
         std::uint32_t slot_base_line = 0;
         std::size_t slot_scope       = 0;
+        std::unordered_map<std::string, NamedSlotContent> named_slots;
         std::vector<std::string> comp_stack;
     };
 
@@ -833,11 +884,42 @@ namespace {
         return { };
     }
 
-    std::expected<void, std::string> handle_comp_tag(const TagInfo& info,
-        const std::string& source, const std::string& file_name,
-        std::uint32_t base_line, std::size_t scope_id,
-        std::vector<RenderScope>& scopes, const RenderContext& ctx,
-        std::vector<RenderFrame>& frames)
+    void emit_toc(std::string& out, const RenderScope& scope, TSNode open_tag,
+        std::string_view src)
+    {
+        if (scope.active_doc == nullptr || scope.active_doc->headings.empty()) {
+            return;
+        }
+        const int min_lvl
+            = static_cast<int>(parse_size_attr(open_tag, src, "min", 2));
+        const int max_lvl
+            = static_cast<int>(parse_size_attr(open_tag, src, "max", 4));
+
+        std::string items;
+        for (const HeadingEntry& h : scope.active_doc->headings) {
+            if (h.level < min_lvl || h.level > max_lvl) {
+                continue;
+            }
+            items.append("<li class=\"wm-toc-h");
+            items.append(std::to_string(h.level));
+            items.append("\"><a href=\"#");
+            append_escaped(items, h.id, ESCAPE_HTML);
+            items.append("\">");
+            append_escaped(items, h.text, ESCAPE_HTML);
+            items.append("</a></li>");
+        }
+        if (!items.empty()) {
+            out.append("<nav class=\"wm-toc\"><ul>");
+            out.append(items);
+            out.append("</ul></nav>");
+        }
+    }
+
+    std::expected<void, std::string> handle_comp_tag(TSNode node,
+        const TagInfo& info, const std::string& source,
+        const std::string& file_name, std::uint32_t base_line,
+        std::size_t scope_id, std::vector<RenderScope>& scopes,
+        const RenderContext& ctx, std::vector<RenderFrame>& frames)
     {
         const SourceLoc loc { file_name, base_line };
         const auto src_attr = find_attribute(info.open_tag, source, "src");
@@ -884,9 +966,52 @@ namespace {
             const std::uint32_t body_end = ts_node_start_byte(*info.close_tag);
             child_scope.slot_base_line
                 = base_line + ts_node_end_point(info.open_tag).row;
+
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> slot_ranges;
+            const std::uint32_t child_count = ts_node_child_count(node);
+            for (std::uint32_t i = 0; i < child_count; ++i) {
+                const TSNode ch = ts_node_child(node, i);
+                if (std::string_view(ts_node_type(ch)) != "element") {
+                    continue;
+                }
+                const TagInfo ch_info = inspect_element(ch, source);
+                if (classify_tag(ch_info.name) != TAG_SLOT) {
+                    continue;
+                }
+                const auto slot_name
+                    = find_attribute(ch_info.open_tag, source, "name");
+                if (slot_name.has_value() && !slot_name->empty()
+                    && ch_info.close_tag.has_value()) {
+                    const std::uint32_t ss = ts_node_end_byte(ch_info.open_tag);
+                    const std::uint32_t se
+                        = ts_node_start_byte(*ch_info.close_tag);
+                    if (se >= ss) {
+                        auto& entry
+                            = child_scope.named_slots[std::string(*slot_name)];
+                        if (entry.html.empty()) {
+                            entry.base_line = base_line
+                                + ts_node_end_point(ch_info.open_tag).row;
+                        }
+                        entry.html.append(source.data() + ss, se - ss);
+                    }
+                }
+                slot_ranges.emplace_back(
+                    ts_node_start_byte(ch), ts_node_end_byte(ch));
+            }
+
             if (body_end >= body_start) {
-                child_scope.slot_html.assign(
-                    source.data() + body_start, body_end - body_start);
+                std::uint32_t cursor = body_start;
+                for (const auto& [rs, re] : slot_ranges) {
+                    if (rs > cursor) {
+                        child_scope.slot_html.append(
+                            source.data() + cursor, rs - cursor);
+                    }
+                    cursor = re;
+                }
+                if (body_end > cursor) {
+                    child_scope.slot_html.append(
+                        source.data() + cursor, body_end - cursor);
+                }
             }
         }
 
@@ -963,8 +1088,9 @@ namespace {
             = base_line + ts_node_end_point(info.open_tag).row;
         const std::string body(
             source.data() + body_start, body_end - body_start);
-        const auto matched = select_iter_docs(
-            ctx.docs, scopes[scope_id].current_dir, info.open_tag, source);
+        const auto matched
+            = select_iter_docs(ctx.docs, scopes[scope_id].current_dir,
+                info.open_tag, source, ctx.tag_filter, ctx.pagination);
 
         for (auto it = matched.rbegin(); it != matched.rend(); ++it) {
             RenderScope iter_scope    = scopes[scope_id];
@@ -976,6 +1102,48 @@ namespace {
     }
 
 } // namespace
+
+PaginationSpec inspect_pagination(
+    std::string_view html, const RenderContext& ctx)
+{
+    PaginationSpec spec;
+    TSParser* parser = thread_html_parser();
+    std::unique_ptr<TSTree, TreeDeleter> tree(ts_parser_parse_string(
+        parser, nullptr, html.data(), static_cast<std::uint32_t>(html.size())));
+    if (!tree) {
+        return spec;
+    }
+
+    std::vector<TSNode> nodes;
+    nodes.push_back(ts_tree_root_node(tree.get()));
+
+    while (!nodes.empty()) {
+        const TSNode node = nodes.back();
+        nodes.pop_back();
+
+        if (std::string_view(ts_node_type(node)) == "element") {
+            const TagInfo info = inspect_element(node, html);
+            if (classify_tag(info.name) == TAG_ITER) {
+                const std::size_t per_page
+                    = parse_size_attr(info.open_tag, html, "paginate", 0);
+                if (per_page > 0) {
+                    const auto all = select_iter_docs(ctx.docs, ctx.current_dir,
+                        info.open_tag, html, ctx.tag_filter, { });
+                    spec.per_page  = per_page;
+                    spec.total_items = all.size();
+                    return spec;
+                }
+            }
+        }
+
+        const std::uint32_t child_count = ts_node_child_count(node);
+        for (std::uint32_t i = child_count; i > 0; --i) {
+            nodes.push_back(ts_node_child(node, i - 1));
+        }
+    }
+
+    return spec;
+}
 
 std::expected<std::string, std::string> render_html_template(
     std::string_view html, const RenderContext& ctx)
@@ -1026,6 +1194,12 @@ std::expected<std::string, std::string> render_html_template(
                 frame.cursor = end;
                 continue;
             }
+            if (kind == TAG_TOC) {
+                flush_verbatim(output, frame, start);
+                emit_toc(output, scopes[scope_id], info.open_tag, frame.source);
+                frame.cursor = end;
+                continue;
+            }
             if (kind == TAG_META) {
                 flush_verbatim(output, frame, start);
                 emit_meta_lookup(output, scopes[scope_id], info.open_tag,
@@ -1067,12 +1241,24 @@ std::expected<std::string, std::string> render_html_template(
             if (kind == TAG_COMP_BODY) {
                 flush_verbatim(output, frame, start);
                 frame.cursor = end;
-                if (!scopes[scope_id].slot_html.empty()) {
+                const auto slot_name
+                    = find_attribute(info.open_tag, frame.source, "name");
+                const std::size_t slot_scope = scopes[scope_id].slot_scope;
+                std::string slot_file        = scopes[scope_id].slot_file;
+                if (slot_name.has_value() && !slot_name->empty()) {
+                    const auto it = scopes[scope_id].named_slots.find(
+                        std::string(*slot_name));
+                    if (it != scopes[scope_id].named_slots.end()
+                        && !it->second.html.empty()) {
+                        std::string html_copy       = it->second.html;
+                        const std::uint32_t line_no = it->second.base_line;
+                        frames.push_back(make_frame(std::move(html_copy),
+                            slot_scope, std::move(slot_file), line_no));
+                    }
+                } else if (!scopes[scope_id].slot_html.empty()) {
                     std::string slot_copy = scopes[scope_id].slot_html;
-                    std::string slot_file = scopes[scope_id].slot_file;
                     const std::uint32_t slot_line
                         = scopes[scope_id].slot_base_line;
-                    const std::size_t slot_scope = scopes[scope_id].slot_scope;
                     frames.push_back(make_frame(std::move(slot_copy),
                         slot_scope, std::move(slot_file), slot_line));
                 }
@@ -1084,8 +1270,8 @@ std::expected<std::string, std::string> render_html_template(
                 const std::string fn       = frame.file_name;
                 const std::uint32_t bl     = frame.base_line;
                 const std::string src_copy = frame.source;
-                if (auto res = handle_comp_tag(
-                        info, src_copy, fn, bl, scope_id, scopes, ctx, frames);
+                if (auto res = handle_comp_tag(node, info, src_copy, fn, bl,
+                        scope_id, scopes, ctx, frames);
                     !res) {
                     return std::unexpected(std::move(res.error()));
                 }
