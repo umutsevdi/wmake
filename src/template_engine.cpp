@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <expected>
 #include <filesystem>
 #include <memory>
@@ -28,36 +29,105 @@ namespace {
     enum TagKind : std::uint8_t {
         TAG_NONE,
         TAG_MD,
-        TAG_MD_META,
+        TAG_META,
         TAG_ITER,
         TAG_COMP,
-        TAG_COMP_META,
-        TAG_CONTENT,
+        TAG_COMP_BODY,
+        TAG_GETENV,
+        TAG_IF,
+        TAG_ELSE,
     };
 
-    constexpr std::string_view WEBMAKE_TAG_PREFIX = "<webmake-";
+    enum IfType : std::uint8_t {
+        IF_TYPE_NONE,
+        IF_TYPE_PAGE,
+        IF_TYPE_COMP,
+        IF_TYPE_ENV,
+    };
+
+    enum IfCond : std::uint8_t {
+        IF_COND_NONE,
+        IF_COND_EXIST,
+        IF_COND_EQ,
+        IF_COND_NEQ,
+        IF_COND_MATCH,
+    };
+
+    constexpr std::string_view WM_TAG_PREFIX = "<wm-";
 
     constexpr TagKind classify_tag(std::string_view name) noexcept
     {
-        if (name == "webmake-md") {
+        if (name == "wm-md") {
             return TAG_MD;
         }
-        if (name == "webmake-md-meta") {
-            return TAG_MD_META;
+        if (name == "wm-meta") {
+            return TAG_META;
         }
-        if (name == "webmake-iter") {
+        if (name == "wm-iter") {
             return TAG_ITER;
         }
-        if (name == "webmake-comp") {
+        if (name == "wm-comp") {
             return TAG_COMP;
         }
-        if (name == "webmake-comp-meta") {
-            return TAG_COMP_META;
+        if (name == "wm-comp-body") {
+            return TAG_COMP_BODY;
         }
-        if (name == "webmake-content") {
-            return TAG_CONTENT;
+        if (name == "wm-getenv") {
+            return TAG_GETENV;
+        }
+        if (name == "wm-if") {
+            return TAG_IF;
+        }
+        if (name == "wm-else") {
+            return TAG_ELSE;
         }
         return TAG_NONE;
+    }
+
+    constexpr IfType classify_if_type(std::string_view name) noexcept
+    {
+        if (name == "page") {
+            return IF_TYPE_PAGE;
+        }
+        if (name == "comp") {
+            return IF_TYPE_COMP;
+        }
+        if (name == "env") {
+            return IF_TYPE_ENV;
+        }
+        return IF_TYPE_NONE;
+    }
+
+    constexpr IfCond classify_if_cond(std::string_view name) noexcept
+    {
+        if (name == "exist") {
+            return IF_COND_EXIST;
+        }
+        if (name == "eq") {
+            return IF_COND_EQ;
+        }
+        if (name == "neq") {
+            return IF_COND_NEQ;
+        }
+        if (name == "match") {
+            return IF_COND_MATCH;
+        }
+        return IF_COND_NONE;
+    }
+
+    constexpr bool eval_if_cond(IfCond cond,
+        std::optional<std::string_view> actual,
+        std::string_view expected) noexcept
+    {
+        switch (cond) {
+        case IF_COND_EXIST: return actual.has_value() && !actual->empty();
+        case IF_COND_EQ: return actual.value_or("") == expected;
+        case IF_COND_NEQ: return actual.value_or("") != expected;
+        case IF_COND_MATCH:
+            return actual.has_value() && glob_match_any(expected, *actual);
+        case IF_COND_NONE: return false;
+        }
+        return false;
     }
 
     struct ParserDeleter {
@@ -403,29 +473,107 @@ namespace {
         std::vector<std::string> comp_stack;
     };
 
-    void emit_meta_lookup(std::string& out,
-        const std::unordered_map<std::string, std::string>* map,
-        TSNode open_tag, std::string_view src)
+    void emit_meta_lookup(std::string& out, const RenderScope& scope,
+        TSNode open_tag, std::string_view src,
+        std::vector<std::string>* warnings)
+    {
+        const auto key       = find_attribute(open_tag, src, "key");
+        const auto type_attr = find_attribute(open_tag, src, "type");
+        const auto fallback  = find_attribute(open_tag, src, "default");
+        bool emitted         = false;
+
+        if (key.has_value() && !key->empty()) {
+            const std::string key_str(*key);
+            const bool check_comp
+                = !type_attr.has_value() || *type_attr == "comp";
+            const bool check_page
+                = !type_attr.has_value() || *type_attr == "page";
+
+            if (check_comp) {
+                if (const auto it = scope.comp_meta.find(key_str);
+                    it != scope.comp_meta.end()) {
+                    out.append(it->second);
+                    emitted = true;
+                }
+            }
+            if (!emitted && check_page && scope.active_doc != nullptr) {
+                if (const auto it = scope.active_doc->meta.find(key_str);
+                    it != scope.active_doc->meta.end()) {
+                    out.append(it->second);
+                    emitted = true;
+                }
+            }
+        }
+
+        if (!emitted) {
+            if (fallback.has_value()) {
+                out.append(*fallback);
+            } else if (warnings != nullptr) {
+                warnings->push_back(
+                    "missing meta key '" + std::string(key.value_or("")) + "'");
+            }
+        }
+    }
+
+    void emit_env_lookup(std::string& out, TSNode open_tag,
+        std::string_view src, std::vector<std::string>* warnings)
     {
         const auto key      = find_attribute(open_tag, src, "key");
         const auto fallback = find_attribute(open_tag, src, "default");
         bool emitted        = false;
-        if (key.has_value() && map != nullptr) {
-            const auto it = map->find(std::string(*key));
-            if (it != map->end()) {
-                out.append(it->second);
+        if (key.has_value() && !key->empty()) {
+            const std::string name(*key);
+            const char* val = std::getenv(name.c_str());
+            if (val != nullptr && *val != '\0') {
+                out.append(val);
                 emitted = true;
             }
         }
-        if (!emitted && fallback.has_value()) {
-            out.append(*fallback);
+        if (!emitted) {
+            if (fallback.has_value()) {
+                out.append(*fallback);
+            } else if (warnings != nullptr) {
+                warnings->push_back(
+                    "missing env var '" + std::string(key.value_or("")) + "'");
+            }
         }
     }
 
-    std::string expand_inline_meta(
-        std::string_view raw, const RenderScope& scope)
+    std::optional<std::string_view> lookup_if_value(
+        IfType source, std::string_view key, const RenderScope& scope)
     {
-        if (raw.find(WEBMAKE_TAG_PREFIX) == std::string_view::npos) {
+        if (source == IF_TYPE_PAGE) {
+            if (scope.active_doc == nullptr) {
+                return std::nullopt;
+            }
+            const auto it = scope.active_doc->meta.find(std::string(key));
+            if (it != scope.active_doc->meta.end()) {
+                return std::string_view(it->second);
+            }
+            return std::nullopt;
+        }
+        if (source == IF_TYPE_COMP) {
+            const auto it = scope.comp_meta.find(std::string(key));
+            if (it != scope.comp_meta.end()) {
+                return std::string_view(it->second);
+            }
+            return std::nullopt;
+        }
+        if (source == IF_TYPE_ENV) {
+            const std::string name(key);
+            const char* val = std::getenv(name.c_str());
+            if (val != nullptr) {
+                return std::string_view(val);
+            }
+            return std::nullopt;
+        }
+        return std::nullopt;
+    }
+
+    std::string expand_inline_meta(std::string_view raw,
+        const RenderScope& scope, std::vector<std::string>* warnings)
+    {
+        if (raw.find(WM_TAG_PREFIX) == std::string_view::npos) {
             return std::string(raw);
         }
 
@@ -454,15 +602,16 @@ namespace {
             if (type == "element") {
                 const TagInfo info = inspect_element(node, raw);
                 const TagKind kind = classify_tag(info.name);
-                if (kind == TAG_MD_META || kind == TAG_COMP_META) {
+                if (kind == TAG_META || kind == TAG_GETENV) {
                     if (start > cursor) {
                         out.append(raw.data() + cursor, start - cursor);
                     }
-                    const auto* map = kind == TAG_MD_META
-                        ? (scope.active_doc != nullptr ? &scope.active_doc->meta
-                                                       : nullptr)
-                        : &scope.comp_meta;
-                    emit_meta_lookup(out, map, info.open_tag, raw);
+                    if (kind == TAG_GETENV) {
+                        emit_env_lookup(out, info.open_tag, raw, warnings);
+                    } else {
+                        emit_meta_lookup(
+                            out, scope, info.open_tag, raw, warnings);
+                    }
                     cursor = end;
                     continue;
                 }
@@ -564,31 +713,133 @@ std::expected<std::string, std::string> render_html_template(
                 continue;
             }
 
-            if (kind == TAG_MD_META) {
+            if (kind == TAG_META) {
                 if (start > frame.cursor) {
                     output.append(frame.source.data() + frame.cursor,
                         start - frame.cursor);
                 }
-                const auto* map = scopes[scope_id].active_doc != nullptr
-                    ? &scopes[scope_id].active_doc->meta
-                    : nullptr;
-                emit_meta_lookup(output, map, info.open_tag, frame.source);
+                emit_meta_lookup(output, scopes[scope_id], info.open_tag,
+                    frame.source, ctx.warnings);
                 frame.cursor = end;
                 continue;
             }
 
-            if (kind == TAG_COMP_META) {
+            if (kind == TAG_GETENV) {
                 if (start > frame.cursor) {
                     output.append(frame.source.data() + frame.cursor,
                         start - frame.cursor);
                 }
-                emit_meta_lookup(output, &scopes[scope_id].comp_meta,
-                    info.open_tag, frame.source);
+                emit_env_lookup(
+                    output, info.open_tag, frame.source, ctx.warnings);
                 frame.cursor = end;
                 continue;
             }
 
-            if (kind == TAG_CONTENT) {
+            if (kind == TAG_IF) {
+                if (start > frame.cursor) {
+                    output.append(frame.source.data() + frame.cursor,
+                        start - frame.cursor);
+                }
+                frame.cursor = end;
+
+                const auto cond_attr
+                    = find_attribute(info.open_tag, frame.source, "cond");
+                const auto type_attr
+                    = find_attribute(info.open_tag, frame.source, "type");
+                const auto key_attr
+                    = find_attribute(info.open_tag, frame.source, "key");
+
+                const IfCond if_cond = classify_if_cond(cond_attr.value_or(""));
+                const IfType if_type = classify_if_type(type_attr.value_or(""));
+
+                if (if_cond == IF_COND_NONE) {
+                    return std::unexpected(
+                        "<wm-if> invalid or missing 'cond' attribute");
+                }
+                if (if_type == IF_TYPE_NONE) {
+                    return std::unexpected(
+                        "<wm-if> invalid or missing 'type' attribute");
+                }
+                if (!key_attr.has_value() || key_attr->empty()) {
+                    return std::unexpected(
+                        "<wm-if> missing required 'key' attribute");
+                }
+
+                const auto val_attr
+                    = find_attribute(info.open_tag, frame.source, "value");
+                const std::string expected = val_attr.has_value()
+                    ? expand_inline_meta(
+                          *val_attr, scopes[scope_id], ctx.warnings)
+                    : std::string { };
+
+                const auto actual
+                    = lookup_if_value(if_type, *key_attr, scopes[scope_id]);
+                const bool matched = eval_if_cond(if_cond, actual, expected);
+
+                if (info.close_tag.has_value()) {
+                    const std::uint32_t body_start
+                        = ts_node_end_byte(info.open_tag);
+                    const std::uint32_t body_end
+                        = ts_node_start_byte(*info.close_tag);
+
+                    std::optional<TSNode> else_node;
+                    const std::uint32_t if_children = ts_node_child_count(node);
+                    for (std::uint32_t i = 0; i < if_children; ++i) {
+                        const TSNode ch = ts_node_child(node, i);
+                        if (std::string_view(ts_node_type(ch)) == "element") {
+                            const TagInfo ch_info
+                                = inspect_element(ch, frame.source);
+                            if (classify_tag(ch_info.name) == TAG_ELSE) {
+                                else_node = ch;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (matched && body_end >= body_start) {
+                        std::string body;
+                        if (else_node.has_value()) {
+                            const std::uint32_t else_start
+                                = ts_node_start_byte(*else_node);
+                            const std::uint32_t else_end
+                                = ts_node_end_byte(*else_node);
+                            if (else_start > body_start) {
+                                body.append(frame.source.data() + body_start,
+                                    else_start - body_start);
+                            }
+                            if (body_end > else_end) {
+                                body.append(frame.source.data() + else_end,
+                                    body_end - else_end);
+                            }
+                        } else {
+                            body.assign(frame.source.data() + body_start,
+                                body_end - body_start);
+                        }
+                        if (!body.empty()) {
+                            frames.push_back(
+                                make_frame(std::move(body), scope_id));
+                        }
+                    } else if (!matched && else_node.has_value()) {
+                        const TagInfo else_info
+                            = inspect_element(*else_node, frame.source);
+                        if (else_info.close_tag.has_value()) {
+                            const std::uint32_t es
+                                = ts_node_end_byte(else_info.open_tag);
+                            const std::uint32_t ee
+                                = ts_node_start_byte(*else_info.close_tag);
+                            if (ee > es) {
+                                frames.push_back(make_frame(
+                                    std::string(
+                                        frame.source.data() + es, ee - es),
+                                    scope_id));
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if (kind == TAG_COMP_BODY) {
                 if (start > frame.cursor) {
                     output.append(frame.source.data() + frame.cursor,
                         start - frame.cursor);
@@ -615,7 +866,7 @@ std::expected<std::string, std::string> render_html_template(
                     = find_attribute(info.open_tag, frame.source, "src");
                 if (!src_attr.has_value() || src_attr->empty()) {
                     return std::unexpected(
-                        "<webmake-comp> is missing required 'src' attribute");
+                        "<wm-comp> is missing required 'src' attribute");
                 }
 
                 const auto resolved
@@ -647,7 +898,8 @@ std::expected<std::string, std::string> render_html_template(
                         continue;
                     }
                     child_scope.comp_meta.emplace(std::string(attr.name),
-                        expand_inline_meta(attr.value, scopes[scope_id]));
+                        expand_inline_meta(
+                            attr.value, scopes[scope_id], ctx.warnings));
                 }
 
                 if (info.close_tag.has_value()) {
@@ -705,7 +957,7 @@ std::expected<std::string, std::string> render_html_template(
         if (type == "quoted_attribute_value") {
             const std::string_view raw = node_text(node, frame.source);
             if (raw.size() >= 2
-                && raw.find(WEBMAKE_TAG_PREFIX) != std::string_view::npos) {
+                && raw.find(WM_TAG_PREFIX) != std::string_view::npos) {
                 if (start > frame.cursor) {
                     output.append(frame.source.data() + frame.cursor,
                         start - frame.cursor);
@@ -723,7 +975,7 @@ std::expected<std::string, std::string> render_html_template(
 
         if (type == "raw_text") {
             const std::string_view raw = node_text(node, frame.source);
-            if (raw.find(WEBMAKE_TAG_PREFIX) != std::string_view::npos) {
+            if (raw.find(WM_TAG_PREFIX) != std::string_view::npos) {
                 if (start > frame.cursor) {
                     output.append(frame.source.data() + frame.cursor,
                         start - frame.cursor);

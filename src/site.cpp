@@ -174,6 +174,19 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
     };
 
     BuildStats stats;
+
+    auto record_warnings = [&](const std::filesystem::path& source_rel,
+                               std::vector<std::string>& local_warnings) {
+        if (local_warnings.empty()) {
+            return;
+        }
+        const std::string prefix = source_rel.generic_string() + ": ";
+        std::scoped_lock lock(error_mutex);
+        for (std::string& w : local_warnings) {
+            stats.warnings.push_back(prefix + std::move(w));
+        }
+    };
+
     std::vector<std::filesystem::path> static_out_rels;
 
     if (std::filesystem::exists(static_dir, ec)
@@ -435,20 +448,22 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
 
         for (const PageFile& page : pre_pages) {
             const auto dst = options.output_dir / page.out_rel;
-            pool.enqueue(
-                [&page, &pre_sources, &components, dst, &record_error] {
-                    const RenderContext ctx { pre_sources, components,
-                        page.rel_dir, nullptr };
-                    auto rendered = render_html_template(page.contents, ctx);
-                    if (!rendered) {
-                        record_error(page.rel_path.generic_string() + ": "
-                            + std::move(rendered.error()));
-                        return;
-                    }
-                    if (auto res = write_text_file(dst, *rendered); !res) {
-                        record_error(std::move(res.error()));
-                    }
-                });
+            pool.enqueue([&page, &pre_sources, &components, dst, &record_error,
+                             &record_warnings] {
+                std::vector<std::string> local_warnings;
+                const RenderContext ctx { pre_sources, components, page.rel_dir,
+                    nullptr, &local_warnings };
+                auto rendered = render_html_template(page.contents, ctx);
+                record_warnings(page.rel_path, local_warnings);
+                if (!rendered) {
+                    record_error(page.rel_path.generic_string() + ": "
+                        + std::move(rendered.error()));
+                    return;
+                }
+                if (auto res = write_text_file(dst, *rendered); !res) {
+                    record_error(std::move(res.error()));
+                }
+            });
         }
 
         pool.wait();
@@ -459,18 +474,22 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
 
     for (const PageFile& page : regular_pages) {
         const auto dst = options.output_dir / page.out_rel;
-        pool.enqueue([&page, &docs, &components, dst, &record_error] {
-            const RenderContext ctx { docs, components, page.rel_dir, nullptr };
-            auto rendered = render_html_template(page.contents, ctx);
-            if (!rendered) {
-                record_error(page.rel_path.generic_string() + ": "
-                    + std::move(rendered.error()));
-                return;
-            }
-            if (auto res = write_text_file(dst, *rendered); !res) {
-                record_error(std::move(res.error()));
-            }
-        });
+        pool.enqueue(
+            [&page, &docs, &components, dst, &record_error, &record_warnings] {
+                std::vector<std::string> local_warnings;
+                const RenderContext ctx { docs, components, page.rel_dir,
+                    nullptr, &local_warnings };
+                auto rendered = render_html_template(page.contents, ctx);
+                record_warnings(page.rel_path, local_warnings);
+                if (!rendered) {
+                    record_error(page.rel_path.generic_string() + ": "
+                        + std::move(rendered.error()));
+                    return;
+                }
+                if (auto res = write_text_file(dst, *rendered); !res) {
+                    record_error(std::move(res.error()));
+                }
+            });
     }
 
     for (const MarkdownDoc& doc : docs) {
@@ -482,9 +501,13 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
         out_rel.replace_extension(".html");
         const auto dst = options.output_dir / out_rel;
 
-        pool.enqueue([&tmpl, &doc, &docs, &components, dst, &record_error] {
-            const RenderContext ctx { docs, components, doc.rel_dir, &doc };
+        pool.enqueue([&tmpl, &doc, &docs, &components, dst, &record_error,
+                         &record_warnings] {
+            std::vector<std::string> local_warnings;
+            const RenderContext ctx { docs, components, doc.rel_dir, &doc,
+                &local_warnings };
             auto rendered = render_html_template(tmpl.contents, ctx);
+            record_warnings(doc.rel_path, local_warnings);
             if (!rendered) {
                 record_error(doc.rel_path.generic_string() + ": "
                     + std::move(rendered.error()));
@@ -499,18 +522,22 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
     for (const PageFile& page : list_templates) {
         const auto dst = options.output_dir / page.out_rel;
 
-        pool.enqueue([&page, &docs, &components, dst, &record_error] {
-            const RenderContext ctx { docs, components, page.rel_dir, nullptr };
-            auto rendered = render_html_template(page.contents, ctx);
-            if (!rendered) {
-                record_error(page.rel_path.generic_string() + ": "
-                    + std::move(rendered.error()));
-                return;
-            }
-            if (auto res = write_text_file(dst, *rendered); !res) {
-                record_error(std::move(res.error()));
-            }
-        });
+        pool.enqueue(
+            [&page, &docs, &components, dst, &record_error, &record_warnings] {
+                std::vector<std::string> local_warnings;
+                const RenderContext ctx { docs, components, page.rel_dir,
+                    nullptr, &local_warnings };
+                auto rendered = render_html_template(page.contents, ctx);
+                record_warnings(page.rel_path, local_warnings);
+                if (!rendered) {
+                    record_error(page.rel_path.generic_string() + ": "
+                        + std::move(rendered.error()));
+                    return;
+                }
+                if (auto res = write_text_file(dst, *rendered); !res) {
+                    record_error(std::move(res.error()));
+                }
+            });
     }
 
     pool.wait();
@@ -551,20 +578,22 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
 
         for (const PageFile& page : post_pages) {
             const auto dst = options.output_dir / page.out_rel;
-            pool.enqueue(
-                [&page, &post_artifacts, &components, dst, &record_error] {
-                    const RenderContext ctx { post_artifacts, components,
-                        page.rel_dir, nullptr };
-                    auto rendered = render_html_template(page.contents, ctx);
-                    if (!rendered) {
-                        record_error(page.rel_path.generic_string() + ": "
-                            + std::move(rendered.error()));
-                        return;
-                    }
-                    if (auto res = write_text_file(dst, *rendered); !res) {
-                        record_error(std::move(res.error()));
-                    }
-                });
+            pool.enqueue([&page, &post_artifacts, &components, dst,
+                             &record_error, &record_warnings] {
+                std::vector<std::string> local_warnings;
+                const RenderContext ctx { post_artifacts, components,
+                    page.rel_dir, nullptr, &local_warnings };
+                auto rendered = render_html_template(page.contents, ctx);
+                record_warnings(page.rel_path, local_warnings);
+                if (!rendered) {
+                    record_error(page.rel_path.generic_string() + ": "
+                        + std::move(rendered.error()));
+                    return;
+                }
+                if (auto res = write_text_file(dst, *rendered); !res) {
+                    record_error(std::move(res.error()));
+                }
+            });
         }
 
         pool.wait();
@@ -573,6 +602,7 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
         }
     }
 
+    std::ranges::sort(stats.warnings);
     return stats;
 }
 

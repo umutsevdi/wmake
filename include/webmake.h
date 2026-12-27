@@ -37,7 +37,8 @@ struct RenderContext {
     const std::vector<MarkdownDoc>& docs;
     const ComponentMap& components;
     std::filesystem::path current_dir;
-    const MarkdownDoc* active_doc = nullptr;
+    const MarkdownDoc* active_doc      = nullptr;
+    std::vector<std::string>* warnings = nullptr;
 };
 
 struct BuildOptions {
@@ -54,6 +55,7 @@ struct BuildStats {
     std::size_t each_pages    = 0;
     std::size_t list_pages    = 0;
     std::size_t post_pages    = 0;
+    std::vector<std::string> warnings;
 };
 
 enum InitTemplate : std::uint8_t {

@@ -94,6 +94,10 @@ int main(int argc, char** argv)
         return EXIT_FAILURE;
     }
 
+    for (const std::string& warning : result->warnings) {
+        std::println(stderr, "warning: {}", warning);
+    }
+
     std::println("built site -> {} ({} static, {} comps, {} pre, {} pages, "
                  "{} md pages, {} lists, {} post)",
         build_options.output_dir.string(), result->static_files,

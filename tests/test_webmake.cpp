@@ -2,6 +2,7 @@
 
 #include <doctest/doctest.h>
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <ios>
@@ -75,24 +76,23 @@ TEST_CASE("components support args, slots, nesting, and md context")
     docs.push_back(doc);
 
     wm::ComponentMap comps = {
-        { "nav.html",
-            "<nav><webmake-comp-meta key=\"brand\" default=\"wm\" /></nav>" },
+        { "nav.html", "<nav><wm-meta key=\"brand\" default=\"wm\" /></nav>" },
         { "layout/base.html",
             "<!DOCTYPE html><html><head>"
-            "<title><webmake-comp-meta key=\"title\" /></title>"
-            "<meta name=\"description\" content=\"<webmake-comp-meta "
+            "<title><wm-meta key=\"title\" /></title>"
+            "<meta name=\"description\" content=\"<wm-meta "
             "key='desc' />\">"
             "</head><body>"
-            "<webmake-comp src=\"/nav.html\" brand=\"webmake\" />"
-            "<main><webmake-content /></main>"
+            "<wm-comp src=\"/nav.html\" brand=\"webmake\" />"
+            "<main><wm-comp-body /></main>"
             "</body></html>" },
     };
 
-    const std::string page = "<webmake-comp src=\"/layout/base.html\" "
-                             "title=\"<webmake-md-meta key='title' />\" "
-                             "desc=\"<webmake-md-meta key='desc' />\">"
-                             "<article><webmake-md /></article>"
-                             "</webmake-comp>";
+    const std::string page = "<wm-comp src=\"/layout/base.html\" "
+                             "title=\"<wm-meta key='title' />\" "
+                             "desc=\"<wm-meta key='desc' />\">"
+                             "<article><wm-md /></article>"
+                             "</wm-comp>";
 
     const wm::RenderContext ctx { docs, comps, "blog", &docs[0] };
     const auto rendered = wm::render_html_template(page, ctx);
@@ -110,20 +110,20 @@ TEST_CASE("slot content preserves caller component meta scope")
     const std::vector<wm::MarkdownDoc> docs;
     const wm::ComponentMap comps = {
         { "outer.html",
-            "<webmake-comp src=\"/inner.html\" label=\"inner\">"
-            "<span class=\"from-outer\"><webmake-comp-meta key=\"label\" "
+            "<wm-comp src=\"/inner.html\" label=\"inner\">"
+            "<span class=\"from-outer\"><wm-meta key=\"label\" "
             "/></span>"
-            "<webmake-content />"
-            "</webmake-comp>" },
+            "<wm-comp-body />"
+            "</wm-comp>" },
         { "inner.html",
-            "<div data-inner=\"<webmake-comp-meta key='label' "
-            "/>\"><webmake-content /></div>" },
+            "<div data-inner=\"<wm-meta key='label' "
+            "/>\"><wm-comp-body /></div>" },
     };
 
     const wm::RenderContext ctx { docs, comps, ".", nullptr };
     const auto rendered
-        = wm::render_html_template("<webmake-comp src=\"/outer.html\" "
-                                   "label=\"outer\"><b>leaf</b></webmake-comp>",
+        = wm::render_html_template("<wm-comp src=\"/outer.html\" "
+                                   "label=\"outer\"><b>leaf</b></wm-comp>",
             ctx);
     REQUIRE(rendered.has_value());
 
@@ -137,18 +137,18 @@ TEST_CASE("component errors report missing files and circular includes")
 {
     const std::vector<wm::MarkdownDoc> docs;
     const wm::ComponentMap comps = {
-        { "a.html", "<webmake-comp src=\"/b.html\" />" },
-        { "b.html", "<webmake-comp src=\"/a.html\" />" },
+        { "a.html", "<wm-comp src=\"/b.html\" />" },
+        { "b.html", "<wm-comp src=\"/a.html\" />" },
     };
 
     const wm::RenderContext ctx { docs, comps, ".", nullptr };
 
     const auto missing = wm::render_html_template(
-        "<webmake-comp src=\"/does-not-exist.html\" />", ctx);
+        "<wm-comp src=\"/does-not-exist.html\" />", ctx);
     CHECK_FALSE(missing.has_value());
 
     const auto cycle
-        = wm::render_html_template("<webmake-comp src=\"/a.html\" />", ctx);
+        = wm::render_html_template("<wm-comp src=\"/a.html\" />", ctx);
     CHECK_FALSE(cycle.has_value());
 }
 
@@ -163,34 +163,34 @@ TEST_CASE("build_site integrates static, comp, pages, [each], and [list]")
 
     write_file(site / "static/css/main.css", "body{}");
     write_file(site / "comp/base.html",
-        "<html><head><title><webmake-comp-meta key=\"title\" /></title></head>"
-        "<body><webmake-content /></body></html>");
+        "<html><head><title><wm-meta key=\"title\" /></title></head>"
+        "<body><wm-comp-body /></body></html>");
     write_file(site / "comp/card.html",
-        "<article><a href=\"<webmake-md-meta key='url' />\">"
-        "<webmake-md-meta key=\"title\" /></a></article>");
+        "<article><a href=\"<wm-meta key='url' />\">"
+        "<wm-meta key=\"title\" /></a></article>");
 
     write_file(site / "pages/index.html",
-        "<webmake-comp src=\"/base.html\" title=\"Home\">"
-        "<webmake-iter src=\"blog\" depth=\"2\" sort=\"-date\">"
-        "<webmake-comp src=\"/card.html\" />"
-        "</webmake-iter>"
-        "</webmake-comp>");
+        "<wm-comp src=\"/base.html\" title=\"Home\">"
+        "<wm-iter src=\"blog\" depth=\"2\" sort=\"-date\">"
+        "<wm-comp src=\"/card.html\" />"
+        "</wm-iter>"
+        "</wm-comp>");
     write_file(site / "pages/blog/[each].html",
-        "<webmake-comp src=\"/base.html\" title=\"<webmake-md-meta key='title' "
+        "<wm-comp src=\"/base.html\" title=\"<wm-meta key='title' "
         "/>\">"
-        "<webmake-md />"
-        "</webmake-comp>");
+        "<wm-md />"
+        "</wm-comp>");
     write_file(site / "pages/blog/[list].html",
-        "<webmake-comp src=\"/base.html\" title=\"Blog\">"
-        "<webmake-iter ignore=\"draft-*.md\">"
-        "<webmake-comp src=\"/card.html\" />"
-        "</webmake-iter>"
-        "</webmake-comp>");
+        "<wm-comp src=\"/base.html\" title=\"Blog\">"
+        "<wm-iter ignore=\"draft-*.md\">"
+        "<wm-comp src=\"/card.html\" />"
+        "</wm-iter>"
+        "</wm-comp>");
     write_file(site / "pages/blog/p1.md",
         "---\ntitle: First\ndate: 2026-01-01\n---\nHello **1**\n");
     write_file(site / "pages/blog/draft-p2.md",
         "---\ntitle: Draft\ndate: 2026-01-02\n---\nSecret\n");
-    write_file(site / "pages/blog/sub/[each].html", "<webmake-md />");
+    write_file(site / "pages/blog/sub/[each].html", "<wm-md />");
     write_file(site / "pages/blog/sub/deep.md",
         "---\ntitle: Deep\ndate: 2026-01-03\n---\nDeep body\n");
 
@@ -241,33 +241,33 @@ TEST_CASE("build_site handles [pre] and [post] phase files")
 
     write_file(site / "static/app.css", "body{}");
     write_file(site / "pages/index.html", "<h1>Home</h1>");
-    write_file(site / "pages/blog/[each].html", "<webmake-md />");
+    write_file(site / "pages/blog/[each].html", "<wm-md />");
     write_file(site / "pages/blog/[list].html", "<h1>Blog</h1>");
     write_file(site / "pages/blog/post.md",
         "---\ntitle: My Post\ndesc: Post Summary\ndate: 2026-12-27\n---\nHi\n");
 
     write_file(site / "pages/sources[pre].txt",
-        "<webmake-iter src=\".\" depth=\"0\" accept=\"*\">"
-        "<webmake-md-meta key=\"url\" />\n"
-        "</webmake-iter>");
+        "<wm-iter src=\".\" depth=\"0\" accept=\"*\">"
+        "<wm-meta key=\"url\" />\n"
+        "</wm-iter>");
 
     write_file(site / "pages/sitemap[post].xml",
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         "<urlset>\n"
-        "<webmake-iter src=\".\" depth=\"0\" accept=\"*.html\">"
-        "  <url><loc>https://example.com<webmake-md-meta key=\"url\" "
+        "<wm-iter src=\".\" depth=\"0\" accept=\"*.html\">"
+        "  <url><loc>https://example.com<wm-meta key=\"url\" "
         "/></loc></url>\n"
-        "</webmake-iter>"
+        "</wm-iter>"
         "</urlset>\n");
 
     write_file(site / "pages/blog/rss[post].xml",
         "<rss><channel>\n"
-        "<webmake-iter src=\".\" depth=\"1\" accept=\"*.html\" "
+        "<wm-iter src=\".\" depth=\"1\" accept=\"*.html\" "
         "ignore=\"index.html\">"
-        "  <item><title><webmake-md-meta key=\"title\" /></title>"
-        "<link>https://example.com<webmake-md-meta key=\"url\" /></link>"
-        "<description><webmake-md-meta key=\"desc\" /></description></item>\n"
-        "</webmake-iter>"
+        "  <item><title><wm-meta key=\"title\" /></title>"
+        "<link>https://example.com<wm-meta key=\"url\" /></link>"
+        "<description><wm-meta key=\"desc\" /></description></item>\n"
+        "</wm-iter>"
         "</channel></rss>\n");
 
     wm::BuildOptions opts;
@@ -393,6 +393,134 @@ TEST_CASE("init_project scaffolds valid minimal and blog projects")
         CHECK(read_all(dir / "out/index.html").find("<title>Minimal</title>")
             != std::string::npos);
     }
+
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("wm-getenv and wm-if handle page, comp, and env conditions")
+{
+    setenv("WM_TEST_ENV", "Release", 1);
+    unsetenv("WM_TEST_MISSING");
+
+    std::vector<wm::MarkdownDoc> docs;
+    wm::MarkdownDoc doc;
+    doc.rel_path = "blog/post.md";
+    doc.rel_dir  = "blog";
+    doc.filename = "post.md";
+    doc.slug     = "post";
+    doc.url      = "/blog/post.html";
+    doc.meta     = {
+        { "title", "C++ Guide" },
+        { "tags", "cpp, webmake" },
+        { "url", "/blog/post.html" },
+        { "slug", "post" },
+    };
+    docs.push_back(doc);
+
+    wm::ComponentMap comps = {
+        { "banner.html",
+            "<wm-if cond=\"exist\" type=\"comp\" key=\"subtitle\">"
+            "<em><wm-meta key=\"subtitle\" /></em>"
+            "<wm-else><em>none</em></wm-else>"
+            "</wm-if>"
+            "<wm-if cond=\"eq\" type=\"env\" key=\"WM_TEST_ENV\" "
+            "value=\"Release\">"
+            "<b>prod:<wm-getenv key=\"WM_TEST_ENV\" /></b>"
+            "</wm-if>"
+            "<wm-if cond=\"neq\" type=\"env\" key=\"WM_TEST_ENV\" "
+            "value=\"Debug\">"
+            "<i>not-debug</i>"
+            "</wm-if>"
+            "<wm-if cond=\"match\" type=\"page\" key=\"tags\" "
+            "value=\"*cpp*\">"
+            "<u>cpp-tag</u>"
+            "</wm-if>" },
+    };
+
+    std::vector<std::string> warnings;
+    const wm::RenderContext ctx { docs, comps, "blog", &docs[0], &warnings };
+
+    const auto with_sub = wm::render_html_template(
+        "<wm-comp src=\"/banner.html\" subtitle=\"Hello\" />", ctx);
+    REQUIRE(with_sub.has_value());
+    CHECK(*with_sub
+        == "<em>Hello</em><b>prod:Release</b><i>not-debug</i><u>cpp-tag</u>");
+    CHECK(warnings.empty());
+
+    const auto without_sub
+        = wm::render_html_template("<wm-comp src=\"/banner.html\" />", ctx);
+    REQUIRE(without_sub.has_value());
+    CHECK(*without_sub
+        == "<em>none</em><b>prod:Release</b><i>not-debug</i><u>cpp-tag</u>");
+    CHECK(warnings.empty());
+
+    const auto env_default
+        = wm::render_html_template("<a href=\"<wm-getenv key='WM_TEST_MISSING' "
+                                   "default='https://fallback.test' />\">x</a>",
+            ctx);
+    REQUIRE(env_default.has_value());
+    CHECK(*env_default == "<a href=\"https://fallback.test\">x</a>");
+    CHECK(warnings.empty());
+
+    const auto bad_if
+        = wm::render_html_template("<wm-if cond=\"bogus\" type=\"env\" "
+                                   "key=\"WM_TEST_ENV\">x</wm-if>",
+            ctx);
+    CHECK_FALSE(bad_if.has_value());
+
+    unsetenv("WM_TEST_ENV");
+}
+
+TEST_CASE("missing substitutions emit warnings without failing the build")
+{
+    const auto root
+        = std::filesystem::temp_directory_path() / "webmake_test_warnings";
+    std::filesystem::remove_all(root);
+
+    const auto site = root / "site";
+    const auto out  = root / "out";
+
+    unsetenv("WM_TEST_UNSET_VAR");
+
+    write_file(site / "comp/box.html",
+        "<p><wm-meta key=\"missing_prop\" /></p>"
+        "<p><wm-meta key=\"has_default\" default=\"ok\" /></p>");
+    write_file(site / "pages/index.html",
+        "<wm-comp src=\"/box.html\" />"
+        "<span><wm-getenv key=\"WM_TEST_UNSET_VAR\" /></span>");
+    write_file(site / "pages/blog/[each].html",
+        "<h1><wm-meta key=\"title\" /></h1>"
+        "<p><wm-meta key=\"missing_frontmatter\" /></p>");
+    write_file(site / "pages/blog/p.md", "---\ntitle: Post\n---\nHi\n");
+
+    wm::BuildOptions opts;
+    opts.input_dir  = site;
+    opts.output_dir = out;
+
+    const auto stats = wm::build_site(opts);
+    REQUIRE(stats.has_value());
+    CHECK(stats->warnings.size() == 3);
+
+    bool saw_comp = false;
+    bool saw_env  = false;
+    bool saw_md   = false;
+    for (const std::string& w : stats->warnings) {
+        if (w.find("missing_prop") != std::string::npos) {
+            saw_comp = true;
+        }
+        if (w.find("WM_TEST_UNSET_VAR") != std::string::npos) {
+            saw_env = true;
+        }
+        if (w.find("missing_frontmatter") != std::string::npos) {
+            saw_md = true;
+        }
+    }
+    CHECK(saw_comp);
+    CHECK(saw_env);
+    CHECK(saw_md);
+
+    CHECK(read_all(out / "index.html") == "<p></p><p>ok</p><span></span>");
+    CHECK(read_all(out / "blog/p.html") == "<h1>Post</h1><p></p>");
 
     std::filesystem::remove_all(root);
 }

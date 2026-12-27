@@ -140,6 +140,141 @@ node_modules/
 .DS_Store
 )";
 
+    constexpr std::string_view TMPL_PACKAGE_JSON = R"({{
+  "name": "{}",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {{
+    "build": "webmake build"
+  }},
+  "devDependencies": {{}}
+}}
+)";
+
+    constexpr std::string_view TMPL_MINIMAL_BASE = R"(<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><wm-meta key="title" default="{}" /></title>
+  <meta name="description" content="<wm-meta key='desc' />">
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <main>
+    <wm-comp-body />
+  </main>
+</body>
+</html>
+)";
+
+    constexpr std::string_view TMPL_MINIMAL_INDEX
+        = R"(<wm-comp src="/base.html" title="{0}" desc="Welcome to {0}">
+  <h1>{0}</h1>
+  <p>Edit <code>pages/index.html</code> to get started.</p>
+</wm-comp>
+)";
+
+    constexpr std::string_view TMPL_BLOG_NAV = R"(<nav>
+  <a href="/"><wm-meta key="brand" default="{}" /></a>
+  <a href="/blog/index.html">Blog</a>
+</nav>
+)";
+
+    constexpr std::string_view TMPL_BLOG_BASE = R"(<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><wm-meta key="title" default="{0}" /></title>
+  <meta name="description" content="<wm-meta key='desc' />">
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <wm-comp src="/nav.html" brand="{0}" />
+  <main>
+    <wm-comp-body />
+  </main>
+</body>
+</html>
+)";
+
+    constexpr std::string_view TMPL_BLOG_CARD = R"(<article>
+  <h2><a href="<wm-meta key='url' />"><wm-meta key="title" /></a></h2>
+  <p><wm-meta key="desc" /></p>
+</article>
+)";
+
+    constexpr std::string_view TMPL_BLOG_INDEX
+        = R"(<wm-comp src="/base.html" title="{0}" desc="Welcome to {0}">
+  <h1>{0}</h1>
+  <section>
+    <h2>Latest Posts</h2>
+    <wm-iter src="blog" depth="1" sort="-date">
+      <wm-comp src="/blog/card.html" />
+    </wm-iter>
+  </section>
+</wm-comp>
+)";
+
+    constexpr std::string_view TMPL_BLOG_EACH = R"(<wm-comp
+  src="/base.html"
+  title="<wm-meta key='title' />"
+  desc="<wm-meta key='desc' />">
+  <article>
+    <h1><wm-meta key="title" /></h1>
+    <p><wm-meta key="date" /></p>
+    <wm-md />
+  </article>
+</wm-comp>
+)";
+
+    constexpr std::string_view TMPL_BLOG_LIST
+        = R"(<wm-comp src="/base.html" title="Blog - {}" desc="All blog posts">
+  <h1>Blog</h1>
+  <wm-iter sort="-date">
+    <wm-comp src="/blog/card.html" />
+  </wm-iter>
+</wm-comp>
+)";
+
+    constexpr std::string_view TMPL_HELLO_POST = R"(---
+title: Hello World
+desc: First post powered by webmake
+date: 2026-01-01
+---
+
+Welcome to your new **webmake** site!
+)";
+
+    constexpr std::string_view TMPL_SITEMAP
+        = R"(<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<wm-iter src="." depth="0" accept="*.html">
+  <url>
+    <loc>{}<wm-meta key="url" /></loc>
+  </url>
+</wm-iter>
+</urlset>
+)";
+
+    constexpr std::string_view TMPL_RSS
+        = R"(<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+<channel>
+  <title>{0}</title>
+  <link>{1}</link>
+<wm-iter src="blog" depth="1" accept="*.html" ignore="index.html" sort="-date">
+  <item>
+    <title><wm-meta key="title" /></title>
+    <link>{1}<wm-meta key="url" /></link>
+    <description><wm-meta key="desc" /></description>
+  </item>
+</wm-iter>
+</channel>
+</rss>
+)";
+
 } // namespace
 
 std::expected<InitResult, std::string> init_project(const InitOptions& options)
@@ -148,21 +283,8 @@ std::expected<InitResult, std::string> init_project(const InitOptions& options)
     const std::string base_url = strip_trailing_slash(options.base_url);
 
     std::vector<GeneratedFile> files;
-
     files.push_back(GeneratedFile {
-        "package.json",
-        std::format("{{\n"
-                    "  \"name\": \"{}\",\n"
-                    "  \"version\": \"0.1.0\",\n"
-                    "  \"private\": true,\n"
-                    "  \"scripts\": {{\n"
-                    "    \"build\": \"webmake build\"\n"
-                    "  }},\n"
-                    "  \"devDependencies\": {{}}\n"
-                    "}}\n",
-            pkg_name),
-    });
-
+        "package.json", std::format(TMPL_PACKAGE_JSON, pkg_name) });
     files.push_back(
         GeneratedFile { ".gitignore", std::string(DEFAULT_GITIGNORE) });
     files.push_back(
@@ -171,170 +293,48 @@ std::expected<InitResult, std::string> init_project(const InitOptions& options)
     if (options.tmpl == INIT_MINIMAL) {
         files.push_back(GeneratedFile {
             "comp/base.html",
-            std::format(
-                "<!DOCTYPE html>\n"
-                "<html lang=\"en\">\n"
-                "<head>\n"
-                "  <meta charset=\"UTF-8\">\n"
-                "  <meta name=\"viewport\" content=\"width=device-width, "
-                "initial-scale=1.0\">\n"
-                "  <title><webmake-comp-meta key=\"title\" default=\"{}\" "
-                "/></title>\n"
-                "  <meta name=\"description\" content=\"<webmake-comp-meta "
-                "key='desc' />\">\n"
-                "  <link rel=\"stylesheet\" href=\"/static/css/style.css\">\n"
-                "</head>\n"
-                "<body>\n"
-                "  <main>\n"
-                "    <webmake-content />\n"
-                "  </main>\n"
-                "</body>\n"
-                "</html>\n",
-                options.site_title),
+            std::format(TMPL_MINIMAL_BASE, options.site_title),
         });
-
         files.push_back(GeneratedFile {
             "pages/index.html",
-            std::format(
-                "<webmake-comp src=\"/base.html\" title=\"{}\" desc=\"Welcome "
-                "to {}\">\n"
-                "  <h1>{}</h1>\n"
-                "  <p>Edit <code>pages/index.html</code> to get started.</p>\n"
-                "</webmake-comp>\n",
-                options.site_title, options.site_title, options.site_title),
+            std::format(TMPL_MINIMAL_INDEX, options.site_title),
         });
     } else {
         files.push_back(GeneratedFile {
             "comp/nav.html",
-            std::format("<nav>\n"
-                        "  <a href=\"/\"><webmake-comp-meta key=\"brand\" "
-                        "default=\"{}\" /></a>\n"
-                        "  <a href=\"/blog/index.html\">Blog</a>\n"
-                        "</nav>\n",
-                options.site_title),
+            std::format(TMPL_BLOG_NAV, options.site_title),
         });
-
         files.push_back(GeneratedFile {
             "comp/base.html",
-            std::format(
-                "<!DOCTYPE html>\n"
-                "<html lang=\"en\">\n"
-                "<head>\n"
-                "  <meta charset=\"UTF-8\">\n"
-                "  <meta name=\"viewport\" content=\"width=device-width, "
-                "initial-scale=1.0\">\n"
-                "  <title><webmake-comp-meta key=\"title\" default=\"{}\" "
-                "/></title>\n"
-                "  <meta name=\"description\" content=\"<webmake-comp-meta "
-                "key='desc' />\">\n"
-                "  <link rel=\"stylesheet\" href=\"/static/css/style.css\">\n"
-                "</head>\n"
-                "<body>\n"
-                "  <webmake-comp src=\"/nav.html\" brand=\"{}\" />\n"
-                "  <main>\n"
-                "    <webmake-content />\n"
-                "  </main>\n"
-                "</body>\n"
-                "</html>\n",
-                options.site_title, options.site_title),
+            std::format(TMPL_BLOG_BASE, options.site_title),
         });
-
         files.push_back(GeneratedFile {
             "comp/blog/card.html",
-            "<article>\n"
-            "  <h2><a href=\"<webmake-md-meta key='url' />\"><webmake-md-meta "
-            "key=\"title\" /></a></h2>\n"
-            "  <p><webmake-md-meta key=\"desc\" /></p>\n"
-            "</article>\n",
+            std::string(TMPL_BLOG_CARD),
         });
-
         files.push_back(GeneratedFile {
             "pages/index.html",
-            std::format(
-                "<webmake-comp src=\"/base.html\" title=\"{}\" desc=\"Welcome "
-                "to {}\">\n"
-                "  <h1>{}</h1>\n"
-                "  <section>\n"
-                "    <h2>Latest Posts</h2>\n"
-                "    <webmake-iter src=\"blog\" depth=\"1\" sort=\"-date\">\n"
-                "      <webmake-comp src=\"/blog/card.html\" />\n"
-                "    </webmake-iter>\n"
-                "  </section>\n"
-                "</webmake-comp>\n",
-                options.site_title, options.site_title, options.site_title),
+            std::format(TMPL_BLOG_INDEX, options.site_title),
         });
-
         files.push_back(GeneratedFile {
             "pages/blog/[each].html",
-            "<webmake-comp\n"
-            "  src=\"/base.html\"\n"
-            "  title=\"<webmake-md-meta key='title' />\"\n"
-            "  desc=\"<webmake-md-meta key='desc' />\">\n"
-            "  <article>\n"
-            "    <h1><webmake-md-meta key=\"title\" /></h1>\n"
-            "    <p><webmake-md-meta key=\"date\" /></p>\n"
-            "    <webmake-md />\n"
-            "  </article>\n"
-            "</webmake-comp>\n",
+            std::string(TMPL_BLOG_EACH),
         });
-
         files.push_back(GeneratedFile {
             "pages/blog/[list].html",
-            std::format("<webmake-comp src=\"/base.html\" title=\"Blog - {}\" "
-                        "desc=\"All blog posts\">\n"
-                        "  <h1>Blog</h1>\n"
-                        "  <webmake-iter sort=\"-date\">\n"
-                        "    <webmake-comp src=\"/blog/card.html\" />\n"
-                        "  </webmake-iter>\n"
-                        "</webmake-comp>\n",
-                options.site_title),
+            std::format(TMPL_BLOG_LIST, options.site_title),
         });
-
         files.push_back(GeneratedFile {
             "pages/blog/hello-world.md",
-            "---\n"
-            "title: Hello World\n"
-            "desc: First post powered by webmake\n"
-            "date: 2026-01-01\n"
-            "---\n\n"
-            "Welcome to your new **webmake** site!\n",
+            std::string(TMPL_HELLO_POST),
         });
-
         files.push_back(GeneratedFile {
             "pages/sitemap[post].xml",
-            std::format(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                "<urlset "
-                "xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n"
-                "<webmake-iter src=\".\" depth=\"0\" accept=\"*.html\">\n"
-                "  <url>\n"
-                "    <loc>{}<webmake-md-meta key=\"url\" /></loc>\n"
-                "  </url>\n"
-                "</webmake-iter>\n"
-                "</urlset>\n",
-                base_url),
+            std::format(TMPL_SITEMAP, base_url),
         });
-
         files.push_back(GeneratedFile {
             "pages/rss[post].xml",
-            std::format(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                "<rss version=\"2.0\">\n"
-                "<channel>\n"
-                "  <title>{}</title>\n"
-                "  <link>{}</link>\n"
-                "<webmake-iter src=\"blog\" depth=\"1\" accept=\"*.html\" "
-                "ignore=\"index.html\" sort=\"-date\">\n"
-                "  <item>\n"
-                "    <title><webmake-md-meta key=\"title\" /></title>\n"
-                "    <link>{}<webmake-md-meta key=\"url\" /></link>\n"
-                "    <description><webmake-md-meta key=\"desc\" "
-                "/></description>\n"
-                "  </item>\n"
-                "</webmake-iter>\n"
-                "</channel>\n"
-                "</rss>\n",
-                options.site_title, base_url, base_url),
+            std::format(TMPL_RSS, options.site_title, base_url),
         });
     }
 
