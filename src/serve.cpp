@@ -119,11 +119,9 @@ namespace {
   window.addEventListener("keydown",function(e){if(e.key==="Escape"&&st.open){st.open=false;render();}});
 )";
 
-    constexpr std::array<std::string_view, 4> WATCH_DIRS = {
-        "pages",
-        "comp",
-        "static",
+    constexpr std::array<std::string_view, 2> WATCH_DIRS = {
         "src",
+        "static",
     };
 
     struct FileStamp {
@@ -465,7 +463,7 @@ std::expected<void, std::string> serve_site(
     const ServeOptions& options, const std::stop_token& stop)
 {
     std::error_code ec;
-    const auto pages_dir = options.build.input_dir / "pages";
+    const auto pages_dir = options.build.input_dir / "src" / "pages";
     if (!std::filesystem::exists(pages_dir, ec)
         || !std::filesystem::is_directory(pages_dir, ec)) {
         return std::unexpected(

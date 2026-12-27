@@ -33,6 +33,7 @@ namespace {
         TAG_COMP,
         TAG_COMP_BODY,
         TAG_GETENV,
+        TAG_FETCH,
         TAG_IF,
         TAG_ELSE,
     };
@@ -73,6 +74,9 @@ namespace {
         }
         if (name == "wm-getenv") {
             return TAG_GETENV;
+        }
+        if (name == "wm-fetch") {
+            return TAG_FETCH;
         }
         if (name == "wm-if") {
             return TAG_IF;
@@ -889,7 +893,55 @@ namespace {
         const std::size_t child_id = scopes.size();
         scopes.push_back(std::move(child_scope));
         frames.push_back(
-            make_frame(*comp_html, child_id, "comp/" + comp_key, 0));
+            make_frame(*comp_html, child_id, "src/comp/" + comp_key, 0));
+        return { };
+    }
+
+    std::expected<void, std::string> handle_fetch_tag(std::string& output,
+        const TagInfo& info, const std::string& source,
+        const std::string& file_name, std::uint32_t base_line,
+        const RenderScope& scope, const RenderContext& ctx)
+    {
+        const SourceLoc loc { file_name, base_line };
+        const auto src_attr = find_attribute(info.open_tag, source, "src");
+        if (!src_attr.has_value() || src_attr->empty()) {
+            return std::unexpected(format_loc(loc, info.open_tag)
+                + ": <wm-fetch> is missing required 'src' attribute");
+        }
+
+        const SourceLoc tag_loc { file_name,
+            base_line + ts_node_start_point(info.open_tag).row };
+        const std::string resolved_src
+            = expand_inline_meta(*src_attr, scope, tag_loc, ctx.warnings);
+        const auto fallback = find_attribute(info.open_tag, source, "default");
+        const auto esc_attr = find_attribute(info.open_tag, source, "escape");
+        const EscapeMode mode = (esc_attr.has_value() && *esc_attr == "true")
+            ? ESCAPE_HTML
+            : ESCAPE_NONE;
+
+        std::expected<std::string, std::string> fetched;
+        if (resolved_src.starts_with("http://")
+            || resolved_src.starts_with("https://")) {
+            fetched = fetch_url(resolved_src);
+        } else {
+            std::string_view rel(resolved_src);
+            while (!rel.empty() && rel.front() == '/') {
+                rel.remove_prefix(1);
+            }
+            const auto path = ctx.input_dir / std::filesystem::path(rel);
+            fetched         = read_file(path);
+        }
+
+        if (!fetched) {
+            if (fallback.has_value()) {
+                append_escaped(output, *fallback, mode);
+                return { };
+            }
+            return std::unexpected(format_loc(loc, info.open_tag)
+                + ": <wm-fetch> " + std::move(fetched.error()));
+        }
+
+        append_escaped(output, *fetched, mode);
         return { };
     }
 
@@ -986,6 +1038,17 @@ std::expected<std::string, std::string> render_html_template(
                 emit_env_lookup(output, info.open_tag, frame.source, loc,
                     ctx.escape_mode, ctx.warnings);
                 frame.cursor = end;
+                continue;
+            }
+            if (kind == TAG_FETCH) {
+                flush_verbatim(output, frame, start);
+                frame.cursor = end;
+                if (auto res = handle_fetch_tag(output, info, frame.source,
+                        frame.file_name, frame.base_line, scopes[scope_id],
+                        ctx);
+                    !res) {
+                    return std::unexpected(std::move(res.error()));
+                }
                 continue;
             }
             if (kind == TAG_IF) {

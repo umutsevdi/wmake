@@ -187,36 +187,36 @@ TEST_CASE("build_site integrates static, comp, pages, [each], and [list]")
     const auto out  = root / "out";
 
     write_file(site / "static/css/main.css", "body{}");
-    write_file(site / "comp/base.html",
+    write_file(site / "src/comp/base.html",
         "<html><head><title><wm-meta key=\"title\" /></title></head>"
         "<body><wm-comp-body /></body></html>");
-    write_file(site / "comp/card.html",
+    write_file(site / "src/comp/card.html",
         "<article><a href=\"<wm-meta key='url' />\">"
         "<wm-meta key=\"title\" /></a></article>");
 
-    write_file(site / "pages/index.html",
+    write_file(site / "src/pages/index.html",
         "<wm-comp src=\"/base.html\" title=\"Home\">"
         "<wm-iter src=\"blog\" depth=\"2\" sort=\"-date\">"
         "<wm-comp src=\"/card.html\" />"
         "</wm-iter>"
         "</wm-comp>");
-    write_file(site / "pages/blog/[each].html",
+    write_file(site / "src/pages/blog/[each].html",
         "<wm-comp src=\"/base.html\" title=\"<wm-meta key='title' "
         "/>\">"
         "<wm-md />"
         "</wm-comp>");
-    write_file(site / "pages/blog/[list].html",
+    write_file(site / "src/pages/blog/[list].html",
         "<wm-comp src=\"/base.html\" title=\"Blog\">"
         "<wm-iter ignore=\"draft-*.md\">"
         "<wm-comp src=\"/card.html\" />"
         "</wm-iter>"
         "</wm-comp>");
-    write_file(site / "pages/blog/p1.md",
+    write_file(site / "src/pages/blog/p1.md",
         "---\ntitle: First\ndate: 2026-01-01\n---\nHello **1**\n");
-    write_file(site / "pages/blog/draft-p2.md",
+    write_file(site / "src/pages/blog/draft-p2.md",
         "---\ntitle: Draft\ndate: 2026-01-02\n---\nSecret\n");
-    write_file(site / "pages/blog/sub/[each].html", "<wm-md />");
-    write_file(site / "pages/blog/sub/deep.md",
+    write_file(site / "src/pages/blog/sub/[each].html", "<wm-md />");
+    write_file(site / "src/pages/blog/sub/deep.md",
         "---\ntitle: Deep\ndate: 2026-01-03\n---\nDeep body\n");
 
     wm::BuildOptions opts;
@@ -265,18 +265,18 @@ TEST_CASE("build_site handles [pre] and [post] phase files")
     const auto out  = root / "out";
 
     write_file(site / "static/app.css", "body{}");
-    write_file(site / "pages/index.html", "<h1>Home</h1>");
-    write_file(site / "pages/blog/[each].html", "<wm-md />");
-    write_file(site / "pages/blog/[list].html", "<h1>Blog</h1>");
-    write_file(site / "pages/blog/post.md",
+    write_file(site / "src/pages/index.html", "<h1>Home</h1>");
+    write_file(site / "src/pages/blog/[each].html", "<wm-md />");
+    write_file(site / "src/pages/blog/[list].html", "<h1>Blog</h1>");
+    write_file(site / "src/pages/blog/post.md",
         "---\ntitle: My Post\ndesc: Post Summary\ndate: 2026-12-27\n---\nHi\n");
 
-    write_file(site / "pages/sources[pre].txt",
+    write_file(site / "src/pages/sources[pre].txt",
         "<wm-iter src=\".\" depth=\"0\" accept=\"*\">"
         "<wm-meta key=\"url\" />\n"
         "</wm-iter>");
 
-    write_file(site / "pages/sitemap[post].xml",
+    write_file(site / "src/pages/sitemap[post].xml",
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
         "<urlset>\n"
         "<wm-iter src=\".\" depth=\"0\" accept=\"*.html\">"
@@ -285,7 +285,7 @@ TEST_CASE("build_site handles [pre] and [post] phase files")
         "</wm-iter>"
         "</urlset>\n");
 
-    write_file(site / "pages/blog/rss[post].xml",
+    write_file(site / "src/pages/blog/rss[post].xml",
         "<rss><channel>\n"
         "<wm-iter src=\".\" depth=\"1\" accept=\"*.html\" "
         "ignore=\"index.html\">"
@@ -337,8 +337,8 @@ TEST_CASE("build_site rejects duplicate output paths across phases")
     const auto site = root / "site";
     const auto out  = root / "out";
 
-    write_file(site / "pages/index.html", "<h1>Regular</h1>");
-    write_file(site / "pages/index[post].html", "<h1>Post</h1>");
+    write_file(site / "src/pages/index.html", "<h1>Regular</h1>");
+    write_file(site / "src/pages/index[post].html", "<h1>Post</h1>");
 
     wm::BuildOptions opts;
     opts.input_dir  = site;
@@ -539,16 +539,16 @@ TEST_CASE("missing substitutions emit warnings without failing the build")
 
     unset_test_env("WM_TEST_UNSET_VAR");
 
-    write_file(site / "comp/box.html",
+    write_file(site / "src/comp/box.html",
         "<p><wm-meta key=\"missing_prop\" /></p>"
         "<p><wm-meta key=\"has_default\" default=\"ok\" /></p>");
-    write_file(site / "pages/index.html",
+    write_file(site / "src/pages/index.html",
         "<wm-comp src=\"/box.html\" />"
         "<span><wm-getenv key=\"WM_TEST_UNSET_VAR\" /></span>");
-    write_file(site / "pages/blog/[each].html",
+    write_file(site / "src/pages/blog/[each].html",
         "<h1><wm-meta key=\"title\" /></h1>"
         "<p><wm-meta key=\"missing_frontmatter\" /></p>");
-    write_file(site / "pages/blog/p.md", "---\ntitle: Post\n---\nHi\n");
+    write_file(site / "src/pages/blog/p.md", "---\ntitle: Post\n---\nHi\n");
 
     wm::BuildOptions opts;
     opts.input_dir  = site;
@@ -656,8 +656,8 @@ TEST_CASE(
     const auto site = root / "site";
     const auto out  = root / "out";
 
-    write_file(site / "pages/index.html", "<h1>Home</h1>");
-    write_file(site / "pages/old.html", "<h1>Old</h1>");
+    write_file(site / "src/pages/index.html", "<h1>Home</h1>");
+    write_file(site / "src/pages/old.html", "<h1>Old</h1>");
     write_file(site / "static/keep.txt", "keep");
 
     wm::BuildOptions opts;
@@ -668,7 +668,7 @@ TEST_CASE(
     REQUIRE(first.has_value());
     CHECK(std::filesystem::exists(out / "old.html"));
 
-    std::filesystem::remove(site / "pages/old.html");
+    std::filesystem::remove(site / "src/pages/old.html");
     write_file(out / "ghost/stale.html", "stale");
 
     const auto second = wm::build_site(opts);
@@ -709,10 +709,11 @@ TEST_CASE("serve_site serves pages, injects live reload, and rebuilds on edit")
 
     write_file(site / "static/app.css", "body{color:black}");
     write_file(
-        site / "pages/index.html", "<html><body><h1>V1</h1></body></html>");
+        site / "src/pages/index.html", "<html><body><h1>V1</h1></body></html>");
+    write_file(site / "src/pages/blog/[each].html",
+        "<html><body><wm-md /></body></html>");
     write_file(
-        site / "pages/blog/[each].html", "<html><body><wm-md /></body></html>");
-    write_file(site / "pages/blog/post.md", "---\ntitle: P\n---\nInitial\n");
+        site / "src/pages/blog/post.md", "---\ntitle: P\n---\nInitial\n");
 
     std::mutex ready_mu;
     std::condition_variable ready_cv;
@@ -765,7 +766,8 @@ TEST_CASE("serve_site serves pages, injects live reload, and rebuilds on edit")
     REQUIRE(r_404);
     CHECK(r_404->status == 404);
 
-    write_file(site / "pages/blog/post.md", "---\ntitle: P\n---\nUpdated!\n");
+    write_file(
+        site / "src/pages/blog/post.md", "---\ntitle: P\n---\nUpdated!\n");
 
     bool updated = false;
     for (int attempt = 0; attempt < 40; ++attempt) {
@@ -779,7 +781,7 @@ TEST_CASE("serve_site serves pages, injects live reload, and rebuilds on edit")
     }
     CHECK(updated);
 
-    write_file(site / "pages/index.html",
+    write_file(site / "src/pages/index.html",
         "<html><body><wm-comp src=\"/missing.html\" /></body></html>");
 
     bool overlaid = false;
@@ -825,12 +827,66 @@ TEST_CASE("template errors and warnings include file:line:col locations")
     const auto err_in_comp
         = wm::render_html_template("<wm-comp src=\"/broken.html\" />", ctx);
     REQUIRE_FALSE(err_in_comp.has_value());
-    CHECK(
-        err_in_comp.error().find("comp/broken.html:2:3:") != std::string::npos);
+    CHECK(err_in_comp.error().find("src/comp/broken.html:2:3:")
+        != std::string::npos);
 
     const auto warn_in_comp
         = wm::render_html_template("<wm-comp src=\"/warn.html\" />", ctx);
     REQUIRE(warn_in_comp.has_value());
     REQUIRE(warnings.size() == 1);
-    CHECK(warnings[0].find("comp/warn.html:2:3:") != std::string::npos);
+    CHECK(warnings[0].find("src/comp/warn.html:2:3:") != std::string::npos);
+}
+
+TEST_CASE("wm-fetch injects local files, HTTP URLs, and fallbacks")
+{
+    const auto root
+        = std::filesystem::temp_directory_path() / "webmake_test_fetch";
+    std::filesystem::remove_all(root);
+
+    write_file(root / "data/robots.txt", "User-agent: *\nAllow: /\n");
+    write_file(root / "data/raw.txt", "<a & b>");
+
+    httplib::Server srv;
+    srv.Get("/remote.txt", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content("from-http", "text/plain");
+    });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    REQUIRE(port > 0);
+    std::jthread srv_thread([&] { srv.listen_after_bind(); });
+
+    const std::vector<wm::MarkdownDoc> docs;
+    const wm::ComponentMap comps;
+    const wm::RenderContext ctx { docs, comps, ".", nullptr, nullptr,
+        wm::ESCAPE_HTML, "pages/index.html", root };
+
+    const auto local
+        = wm::render_html_template("<wm-fetch src=\"data/robots.txt\" />", ctx);
+    REQUIRE(local.has_value());
+    CHECK(*local == "User-agent: *\nAllow: /\n");
+
+    const auto escaped = wm::render_html_template(
+        "<wm-fetch src=\"data/raw.txt\" escape=\"true\" />", ctx);
+    REQUIRE(escaped.has_value());
+    CHECK(*escaped == "&lt;a &amp; b&gt;");
+
+    const auto http
+        = wm::render_html_template("<wm-fetch src=\"http://127.0.0.1:"
+                + std::to_string(port) + "/remote.txt\" />",
+            ctx);
+    REQUIRE(http.has_value());
+    CHECK(*http == "from-http");
+
+    const auto fallback = wm::render_html_template(
+        "<wm-fetch src=\"data/missing.txt\" default=\"fallback\" />", ctx);
+    REQUIRE(fallback.has_value());
+    CHECK(*fallback == "fallback");
+
+    const auto failed = wm::render_html_template(
+        "\n<wm-fetch src=\"data/missing.txt\" />", ctx);
+    REQUIRE_FALSE(failed.has_value());
+    CHECK(failed.error().find("pages/index.html:2:1:") != std::string::npos);
+
+    srv.stop();
+    srv_thread.join();
+    std::filesystem::remove_all(root);
 }

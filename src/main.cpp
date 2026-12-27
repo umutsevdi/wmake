@@ -38,6 +38,8 @@ void add_build_options(CLI::App* cmd, wm::BuildOptions& options, bool& skip_npm)
 int main(int argc, char** argv)
 {
     CLI::App app { "webmake - Static site generator" };
+    app.set_version_flag(
+        "-v,--version", "webmake " WEBMAKE_VERSION " (Umut Sevdi)");
     app.require_subcommand(0, 1);
 
     wm::BuildOptions build_options;

@@ -1,5 +1,7 @@
 #include "webmake.h"
 
+#include <httplib.h>
+
 #ifdef _WIN32
 #include <io.h>
 #include <windows.h>
@@ -28,6 +30,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 namespace wm {
@@ -266,8 +269,9 @@ namespace {
 
 } // namespace
 
-std::expected<void, std::string> run_command(const std::filesystem::path& cwd,
-    const std::vector<std::string>& args, const EnvList& env)
+std::expected<std::string, std::string> run_command_capture(
+    const std::filesystem::path& cwd, const std::vector<std::string>& args,
+    const EnvList& env)
 {
     if (args.empty()) {
         return std::unexpected("Cannot run empty command");
@@ -352,7 +356,7 @@ std::expected<void, std::string> run_command(const std::filesystem::path& cwd,
         }
         return std::unexpected("Command failed: " + args[0]);
     }
-    return { };
+    return captured;
 }
 
 #else
@@ -370,8 +374,9 @@ namespace {
 
 } // namespace
 
-std::expected<void, std::string> run_command(const std::filesystem::path& cwd,
-    const std::vector<std::string>& args, const EnvList& env)
+std::expected<std::string, std::string> run_command_capture(
+    const std::filesystem::path& cwd, const std::vector<std::string>& args,
+    const EnvList& env)
 {
     if (args.empty()) {
         return std::unexpected("Cannot run empty command");
@@ -469,9 +474,57 @@ std::expected<void, std::string> run_command(const std::filesystem::path& cwd,
         }
         return std::unexpected("Command failed: " + args[0]);
     }
-    return { };
+    return captured;
 }
 
 #endif
+
+std::expected<void, std::string> run_command(const std::filesystem::path& cwd,
+    const std::vector<std::string>& args, const EnvList& env)
+{
+    auto res = run_command_capture(cwd, args, env);
+    if (!res) {
+        return std::unexpected(std::move(res.error()));
+    }
+    return { };
+}
+
+std::expected<std::string, std::string> fetch_url(std::string_view url)
+{
+    if (url.starts_with("http://")) {
+        const std::string_view rest = url.substr(7);
+        const std::size_t slash     = rest.find('/');
+        const std::string host_port(
+            slash == std::string_view::npos ? rest : rest.substr(0, slash));
+        const std::string path(
+            slash == std::string_view::npos ? "/" : rest.substr(slash));
+        if (host_port.empty()) {
+            return std::unexpected("Invalid URL: " + std::string(url));
+        }
+
+        httplib::Client cli("http://" + host_port);
+        cli.set_follow_location(true);
+        cli.set_connection_timeout(5, 0);
+        cli.set_read_timeout(10, 0);
+
+        auto res = cli.Get(path);
+        if (!res) {
+            return std::unexpected(
+                "HTTP request failed for " + std::string(url));
+        }
+        if (res->status < 200 || res->status >= 300) {
+            return std::unexpected("HTTP " + std::to_string(res->status)
+                + " fetching " + std::string(url));
+        }
+        return res->body;
+    }
+
+    if (url.starts_with("https://")) {
+        return run_command_capture(
+            ".", { "curl", "-fsSL", "--max-time", "10", std::string(url) });
+    }
+
+    return std::unexpected("Unsupported URL scheme: " + std::string(url));
+}
 
 } // namespace wm

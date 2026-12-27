@@ -56,6 +56,7 @@ struct RenderContext {
     std::vector<std::string>* warnings = nullptr;
     EscapeMode escape_mode             = ESCAPE_HTML;
     std::string source_name            = "";
+    std::filesystem::path input_dir    = ".";
 };
 
 struct BuildOptions {
@@ -234,9 +235,16 @@ void print_error(std::string_view message);
 void print_warning(std::string_view message);
 void print_ok(std::string_view message);
 
+[[nodiscard]] std::expected<std::string, std::string> run_command_capture(
+    const std::filesystem::path& cwd, const std::vector<std::string>& args,
+    const EnvList& env = { });
+
 [[nodiscard]] std::expected<void, std::string> run_command(
     const std::filesystem::path& cwd, const std::vector<std::string>& args,
     const EnvList& env = { });
+
+[[nodiscard]] std::expected<std::string, std::string> fetch_url(
+    std::string_view url);
 
 [[nodiscard]] FrontmatterResult parse_frontmatter(std::string_view raw);
 

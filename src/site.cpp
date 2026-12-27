@@ -341,9 +341,9 @@ namespace {
     {
         SitePlan plan;
         std::error_code ec;
-        const auto pages_dir  = input_dir / "pages";
+        const auto pages_dir  = input_dir / "src" / "pages";
         const auto static_dir = input_dir / "static";
-        const auto comp_dir   = input_dir / "comp";
+        const auto comp_dir   = input_dir / "src" / "comp";
 
         if (std::filesystem::exists(static_dir, ec)
             && std::filesystem::is_directory(static_dir, ec)) {
@@ -524,17 +524,19 @@ namespace {
 
     void render_page_batch(ThreadPool& pool, const std::vector<PageFile>& pages,
         const std::vector<MarkdownDoc>& docs, const ComponentMap& components,
+        const std::filesystem::path& input_dir,
         const std::filesystem::path& output_dir, BuildDiagnostics& diag)
     {
         for (const PageFile& page : pages) {
             const auto dst = output_dir / page.out_rel;
             const EscapeMode mode
                 = escape_mode_for_ext(page.out_rel.extension().string());
-            pool.enqueue([&page, &docs, &components, dst, mode, &diag] {
+            pool.enqueue([&page, &docs, &components, &input_dir, dst, mode,
+                             &diag] {
                 std::vector<std::string> local_warnings;
                 const RenderContext ctx { docs, components, page.rel_dir,
                     nullptr, &local_warnings, mode,
-                    "pages/" + page.rel_path.generic_string() };
+                    "src/pages/" + page.rel_path.generic_string(), input_dir };
                 auto rendered = render_html_template(page.contents, ctx);
                 diag.record_warnings(local_warnings);
                 if (!rendered) {
@@ -550,6 +552,7 @@ namespace {
 
     void render_each_pages(ThreadPool& pool, const SitePlan& plan,
         const std::vector<MarkdownDoc>& docs, const ComponentMap& components,
+        const std::filesystem::path& input_dir,
         const std::filesystem::path& output_dir, BuildDiagnostics& diag)
     {
         for (const MarkdownDoc& doc : docs) {
@@ -561,14 +564,15 @@ namespace {
             out_rel.replace_extension(".html");
             const auto dst = output_dir / out_rel;
 
-            pool.enqueue([&tmpl, &doc, &docs, &components, dst, &diag] {
+            pool.enqueue([&tmpl, &doc, &docs, &components, &input_dir, dst,
+                             &diag] {
                 std::vector<std::string> local_warnings;
                 const RenderContext ctx { docs, components, doc.rel_dir, &doc,
                     &local_warnings, ESCAPE_HTML,
-                    "pages/" + tmpl.rel_path.generic_string() };
+                    "src/pages/" + tmpl.rel_path.generic_string(), input_dir };
                 auto rendered = render_html_template(tmpl.contents, ctx);
                 const std::string md_note
-                    = " (pages/" + doc.rel_path.generic_string() + ")";
+                    = " (src/pages/" + doc.rel_path.generic_string() + ")";
                 diag.record_warnings(local_warnings, md_note);
                 if (!rendered) {
                     diag.record_error(std::move(rendered.error()) + md_note);
@@ -693,7 +697,7 @@ namespace {
 std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
 {
     std::error_code ec;
-    const auto pages_dir = options.input_dir / "pages";
+    const auto pages_dir = options.input_dir / "src" / "pages";
 
     if (!std::filesystem::exists(pages_dir, ec)
         || !std::filesystem::is_directory(pages_dir, ec)) {
@@ -806,18 +810,19 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
     if (!plan.pre_pages.empty()) {
         const auto pre_sources = build_pre_sources(plan, docs);
         render_page_batch(pool, plan.pre_pages, pre_sources, components,
-            options.output_dir, diag);
+            options.input_dir, options.output_dir, diag);
         pool.wait();
         if (!diag.first_error.empty()) {
             return std::unexpected(std::move(diag.first_error));
         }
     }
 
-    render_page_batch(
-        pool, plan.regular_pages, docs, components, options.output_dir, diag);
-    render_each_pages(pool, plan, docs, components, options.output_dir, diag);
-    render_page_batch(
-        pool, plan.list_templates, docs, components, options.output_dir, diag);
+    render_page_batch(pool, plan.regular_pages, docs, components,
+        options.input_dir, options.output_dir, diag);
+    render_each_pages(pool, plan, docs, components, options.input_dir,
+        options.output_dir, diag);
+    render_page_batch(pool, plan.list_templates, docs, components,
+        options.input_dir, options.output_dir, diag);
     pool.wait();
     if (!diag.first_error.empty()) {
         return std::unexpected(std::move(diag.first_error));
@@ -826,7 +831,7 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
     if (!plan.post_pages.empty()) {
         const auto post_artifacts = build_post_artifacts(plan, docs);
         render_page_batch(pool, plan.post_pages, post_artifacts, components,
-            options.output_dir, diag);
+            options.input_dir, options.output_dir, diag);
         pool.wait();
         if (!diag.first_error.empty()) {
             return std::unexpected(std::move(diag.first_error));
