@@ -2,6 +2,7 @@
 
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <functional>
@@ -53,6 +54,27 @@ struct BuildStats {
     std::size_t each_pages    = 0;
     std::size_t list_pages    = 0;
     std::size_t post_pages    = 0;
+};
+
+enum InitTemplate : std::uint8_t {
+    INIT_MINIMAL,
+    INIT_BLOG,
+};
+
+struct InitOptions {
+    std::filesystem::path target_dir = ".";
+    std::string site_title           = "My Site";
+    std::string base_url             = "https://example.com";
+    InitTemplate tmpl                = INIT_BLOG;
+    bool run_git_init                = false;
+    bool run_npm_install             = false;
+    bool force                       = false;
+};
+
+struct InitResult {
+    std::size_t files_created = 0;
+    bool git_initialized      = false;
+    bool npm_installed        = false;
 };
 
 class ThreadPool {
@@ -153,5 +175,10 @@ constexpr bool glob_match_any(
 
 [[nodiscard]] std::expected<BuildStats, std::string> build_site(
     const BuildOptions& options);
+
+[[nodiscard]] std::expected<InitResult, std::string> init_project(
+    const InitOptions& options);
+
+[[nodiscard]] bool run_init_wizard(InitOptions& options);
 
 } // namespace wm

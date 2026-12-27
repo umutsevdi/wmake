@@ -324,3 +324,75 @@ TEST_CASE("build_site rejects duplicate output paths across phases")
 
     std::filesystem::remove_all(root);
 }
+
+TEST_CASE("init_project scaffolds valid minimal and blog projects")
+{
+    const auto root
+        = std::filesystem::temp_directory_path() / "webmake_test_init";
+    std::filesystem::remove_all(root);
+
+    SUBCASE("blog template builds cleanly with sitemap and rss")
+    {
+        const auto dir = root / "my-blog";
+        wm::InitOptions init_opts;
+        init_opts.target_dir = dir;
+        init_opts.site_title = "Dev Notes";
+        init_opts.base_url   = "https://devnotes.test/";
+        init_opts.tmpl       = wm::INIT_BLOG;
+
+        const auto init_res = wm::init_project(init_opts);
+        REQUIRE(init_res.has_value());
+        CHECK(init_res->files_created > 0);
+        CHECK(std::filesystem::exists(dir / "package.json"));
+        CHECK(std::filesystem::exists(dir / ".gitignore"));
+
+        const auto again = wm::init_project(init_opts);
+        CHECK_FALSE(again.has_value());
+
+        init_opts.force = true;
+        CHECK(wm::init_project(init_opts).has_value());
+
+        wm::BuildOptions build_opts;
+        build_opts.input_dir  = dir;
+        build_opts.output_dir = dir / "out";
+
+        const auto build_res = wm::build_site(build_opts);
+        REQUIRE(build_res.has_value());
+        CHECK(build_res->post_pages == 2);
+
+        const std::string sitemap = read_all(dir / "out/sitemap.xml");
+        CHECK(sitemap.find("https://devnotes.test/index.html")
+            != std::string::npos);
+        CHECK(sitemap.find("https://devnotes.test/blog/hello-world.html")
+            != std::string::npos);
+
+        const std::string rss = read_all(dir / "out/rss.xml");
+        CHECK(rss.find("<title>Hello World</title>") != std::string::npos);
+        CHECK(rss.find("https://devnotes.test/blog/hello-world.html")
+            != std::string::npos);
+    }
+
+    SUBCASE("minimal template builds cleanly")
+    {
+        const auto dir = root / "my-minimal";
+        wm::InitOptions init_opts;
+        init_opts.target_dir = dir;
+        init_opts.site_title = "Minimal";
+        init_opts.tmpl       = wm::INIT_MINIMAL;
+
+        const auto init_res = wm::init_project(init_opts);
+        REQUIRE(init_res.has_value());
+        CHECK(std::filesystem::exists(dir / "package.json"));
+
+        wm::BuildOptions build_opts;
+        build_opts.input_dir  = dir;
+        build_opts.output_dir = dir / "out";
+
+        const auto build_res = wm::build_site(build_opts);
+        REQUIRE(build_res.has_value());
+        CHECK(read_all(dir / "out/index.html").find("<title>Minimal</title>")
+            != std::string::npos);
+    }
+
+    std::filesystem::remove_all(root);
+}

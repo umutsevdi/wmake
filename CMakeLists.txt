@@ -68,7 +68,19 @@ FetchContent_Declare(
     SOURCE_SUBDIR non_existent_subdir
 )
 
-FetchContent_MakeAvailable(cmark-gfm cli11 doctest tree-sitter tree-sitter-html)
+set(FTXUI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(FTXUI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(FTXUI_BUILD_DOCS OFF CACHE BOOL "" FORCE)
+
+FetchContent_Declare(
+    ftxui
+    GIT_REPOSITORY https://github.com/ArthurSonzogni/FTXUI.git
+    GIT_TAG v7.0.3
+    GIT_SHALLOW TRUE
+    SYSTEM
+)
+
+FetchContent_MakeAvailable(cmark-gfm cli11 doctest tree-sitter tree-sitter-html ftxui)
 
 include(${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake)
 
@@ -104,6 +116,7 @@ add_library(webmake_lib STATIC
     src/markdown.cpp
     src/template_engine.cpp
     src/site.cpp
+    src/init.cpp
 )
 
 target_include_directories(webmake_lib
@@ -127,6 +140,7 @@ target_link_libraries(webmake_lib
 
 add_executable(webmake
     src/main.cpp
+    src/init_ui.cpp
 )
 
 target_compile_features(webmake PRIVATE cxx_std_23)
@@ -141,6 +155,9 @@ target_link_libraries(webmake
     PRIVATE
         webmake_lib
         CLI11::CLI11
+        ftxui::screen
+        ftxui::dom
+        ftxui::component
 )
 
 if(BUILD_TESTING)

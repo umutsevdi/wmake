@@ -6,9 +6,32 @@
 
 ## CLI Usage
 
+### Initialize a new project
+
 ```bash
-webmake [OPTIONS]
+webmake init [dir] [OPTIONS]
 ```
+
+Running `webmake init` in an interactive terminal launches a guided setup wizard to choose the directory, site title, base URL, starter template (`blog` or `minimal`), and optional `git init` / `npm install`.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `dir` | `.` | Target project directory |
+| `-t, --template <name>` | `blog` | Starter template: `blog` (includes `[each]`, `[list]`, `sitemap[post].xml`, `rss[post].xml`) or `minimal` |
+| `--title <text>` | `My Site` | Site title |
+| `--url <url>` | `https://example.com` | Base URL used in generated sitemap/RSS |
+| `--git` | off | Run `git init` after creating files |
+| `--npm` | off | Run `npm install` after creating files |
+| `-f, --force` | off | Overwrite existing files |
+| `-y, --yes` | off | Skip interactive wizard and use CLI options/defaults |
+
+### Build a site
+
+```bash
+webmake [build] [OPTIONS]
+```
+
+Running bare `webmake` defaults to `build`.
 
 | Option | Default | Description |
 | --- | --- | --- |
@@ -17,10 +40,11 @@ webmake [OPTIONS]
 | `-j, --jobs <n>` | `0` | Worker thread count (`0` = automatic) |
 | `-h, --help` | | Print help message |
 
-Example:
+Examples:
 
 ```bash
-webmake -i ./my-site -o ./out
+webmake init my-site
+webmake build -i ./my-site -o ./out
 ```
 
 ---
@@ -56,7 +80,7 @@ my-site/
 - **`pages/<dir>/[each].html`** — Applied to every `.md` file in the **same directory** (`pages/<dir>/<name>.md` -> `out/<dir>/<name>.html`). Subdirectories need their own `[each].html` if they contain `.md` files. A `.md` file in a directory without `[each].html` fails the build.
 - **`pages/<dir>/[list].html`** — Rendered to `out/<dir>/index.html`. Having both `index.html` and `[list].html` in the same directory fails the build.
 - **`pages/<dir>/<name>[pre].<ext>`** — Runs **before** the main HTML phase and writes to `out/<dir>/<name>.<ext>`. Inside a `[pre]` file, `<webmake-iter>` iterates over source files in `pages/`.
-- **`pages/<dir>/<name>[post].<ext>`** — Runs **after** the main HTML and static phases and writes to `out/<dir>/<name>.<ext>` (works with any text/XML/HTML extension, such as `sitemap[post].xml` or `blog/rss[post].xml`). Inside a `[post]` file, `<webmake-iter>` iterates over generated output artifacts in `out/` (preserving frontmatter metadata on Markdown-generated HTML pages).
+- **`pages/<dir>/<name>[post].<ext>`** — Runs **after** the main HTML and static phases and writes to `out/<dir>/<name>.<ext>` (works with any text/XML/HTML extension, such as `sitemap[post].xml` or `rss[post].xml`). Inside a `[post]` file, `<webmake-iter>` iterates over generated output artifacts in `out/` (preserving frontmatter metadata on Markdown-generated HTML pages).
 
 ---
 
