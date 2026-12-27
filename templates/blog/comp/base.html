@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><wm-meta key="title" default="__WM_SITE_TITLE__" /></title>
+  <meta name="description" content="<wm-meta key='desc' default='' />">
+  <link rel="alternate" type="application/rss+xml" title="__WM_SITE_TITLE__" href="/rss.xml">
+  <link rel="stylesheet" href="/static/css/style.css">
+  <script>
+    (function () {
+      var saved = localStorage.getItem("wm-theme");
+      if (saved === "light" || saved === "dark") {
+        document.documentElement.setAttribute("data-theme", saved);
+      }
+    })();
+  </script>
+</head>
+<body>
+  <wm-comp src="/nav.html" brand="__WM_SITE_TITLE__" />
+  <main>
+    <div class="container">
+      <wm-comp-body />
+    </div>
+  </main>
+  <wm-comp src="/footer.html" />
+  <script>
+    (function () {
+      var btn = document.getElementById("theme-toggle");
+      if (!btn) return;
+      function isDark() {
+        var cur = document.documentElement.getAttribute("data-theme");
+        if (cur === "dark") return true;
+        if (cur === "light") return false;
+        return window.matchMedia("(prefers-color-scheme: dark)").matches;
+      }
+      function sync() {
+        btn.textContent = isDark() ? "Light" : "Dark";
+      }
+      btn.addEventListener("click", function () {
+        var next = isDark() ? "light" : "dark";
+        document.documentElement.setAttribute("data-theme", next);
+        localStorage.setItem("wm-theme", next);
+        sync();
+      });
+      sync();
+    })();
+  </script>
+</body>
+</html>

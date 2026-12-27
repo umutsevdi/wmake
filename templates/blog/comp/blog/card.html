@@ -1,0 +1,14 @@
+<a class="post-card" href="<wm-meta key='url' />">
+  <div class="post-card-meta">
+    <wm-if cond="exist" type="page" key="date">
+      <time><wm-meta key="date" /></time>
+    </wm-if>
+    <wm-if cond="exist" type="page" key="tags">
+      <span class="tag"><wm-meta key="tags" /></span>
+    </wm-if>
+  </div>
+  <h2><wm-meta key="title" /></h2>
+  <wm-if cond="exist" type="page" key="desc">
+    <p><wm-meta key="desc" /></p>
+  </wm-if>
+</a>

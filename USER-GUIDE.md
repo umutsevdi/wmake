@@ -12,12 +12,12 @@
 webmake init [dir] [OPTIONS]
 ```
 
-Running `webmake init` in an interactive terminal launches a guided setup wizard to choose the directory, site title, base URL, starter template (`blog` or `minimal`), and optional `git init` / `npm install`.
+Running `webmake init` in an interactive terminal launches a guided setup wizard to choose the directory, site title, base URL, starter template (`blog`, `full`, or `minimal`), and optional `git init` / `npm install`.
 
 | Option | Default | Description |
 | --- | --- | --- |
 | `dir` | `.` | Target project directory |
-| `-t, --template <name>` | `blog` | Starter template: `blog` (includes `[each]`, `[list]`, `sitemap[post].xml`, `rss[post].xml`) or `minimal` |
+| `-t, --template <name>` | `blog` | Starter template: `blog`, `full` (Tailwind CSS v4 + TypeScript + esbuild), or `minimal` |
 | `--title <text>` | `My Site` | Site title |
 | `--url <url>` | `https://example.com` | Base URL used in generated sitemap/RSS |
 | `--git` | off | Run `git init` after creating files |
@@ -46,7 +46,27 @@ Examples:
 ```bash
 webmake init my-site
 webmake build -i ./my-site -o ./out
+webmake serve -i ./my-site -p 8080
 ```
+
+### Serve locally (dev daemon mode)
+
+```bash
+webmake serve [OPTIONS]
+```
+
+Builds the site, starts a local HTTP server, watches `pages/`, `comp/`, `static/`, `src/`, and `package.json` for changes, automatically rebuilds, and live-reloads open browser tabs over Server-Sent Events (the live-reload snippet is injected into served HTML responses only—files on disk in `out/` remain untouched).
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `-i, --input <dir>` | `.` | Site root directory |
+| `-o, --output <dir>` | `out` | Output directory |
+| `-j, --jobs <n>` | `0` | Worker thread count (`0` = automatic) |
+| `--no-npm` | off | Skip automatic `npm install` and `package.json` hook scripts |
+| `--host <addr>` | `127.0.0.1` | Bind address |
+| `-p, --port <port>` | `8080` | HTTP port |
+| `--poll <ms>` | `200` | File watcher poll interval in milliseconds |
+| `--no-reload` | off | Disable browser live-reload injection |
 
 ---
 
@@ -90,7 +110,7 @@ When `package.json` is present in the site root (unless `--no-npm` is passed):
 
 1. If `dependencies` or `devDependencies` is non-empty and `node_modules/` does not exist, `webmake` automatically runs `npm install`.
 2. If `"webmake:pre"` is defined in `package.json` `"scripts"`, `webmake` runs `npm run webmake:pre` **before** copying `static/` and rendering pages.
-3. If `"webmake:post"` is defined in `package.json` `"scripts"`, `webmake` runs `npm run webmake:post` **after** rendering and stale-file pruning (ideal for CSS/JS tools like Tailwind or esbuild scanning `out/`). Both hooks receive `WEBMAKE_INPUT` and `WEBMAKE_OUT` environment variables pointing to the resolved site and output directories.
+3. If `"webmake:post"` is defined in `package.json` `"scripts"`, `webmake` runs `npm run webmake:post` **after** rendering and stale-file pruning (ideal for CSS/JS tools like Tailwind or esbuild scanning `out/`). Both hooks receive `WEBMAKE_INPUT`, `WEBMAKE_OUT`, and `WEBMAKE_MODE` (`"build"` or `"serve"`) environment variables.
 
 ---
 

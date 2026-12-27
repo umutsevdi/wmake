@@ -119,10 +119,11 @@ namespace {
   window.addEventListener("keydown",function(e){if(e.key==="Escape"&&st.open){st.open=false;render();}});
 )";
 
-    constexpr std::array<std::string_view, 3> WATCH_DIRS = {
+    constexpr std::array<std::string_view, 4> WATCH_DIRS = {
         "pages",
         "comp",
         "static",
+        "src",
     };
 
     struct FileStamp {
@@ -404,8 +405,10 @@ namespace {
         const auto t0 = std::chrono::steady_clock::now();
         std::expected<BuildStats, std::string> res;
         {
+            BuildOptions build_opts = options.build;
+            build_opts.mode         = BUILD_SERVE;
             std::unique_lock lock(state.io_mutex);
-            res = build_site(options.build);
+            res = build_site(build_opts);
             if (res) {
                 state.last_error.clear();
                 state.last_warnings = res->warnings;

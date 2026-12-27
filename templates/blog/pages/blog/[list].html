@@ -1,0 +1,11 @@
+<wm-comp src="/base.html" title="Blog - __WM_SITE_TITLE__" desc="All blog posts">
+  <section class="hero">
+    <h1>Blog</h1>
+    <p>All articles published on __WM_SITE_TITLE__.</p>
+  </section>
+  <div class="post-list">
+    <wm-iter sort="-date">
+      <wm-comp src="/blog/card.html" />
+    </wm-iter>
+  </div>
+</wm-comp>

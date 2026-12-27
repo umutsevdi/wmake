@@ -713,6 +713,7 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
     const EnvList hook_env = {
         { "WEBMAKE_INPUT", canonical_in.string() },
         { "WEBMAKE_OUT", canonical_out.string() },
+        { "WEBMAKE_MODE", options.mode == BUILD_SERVE ? "serve" : "build" },
     };
 
     auto pkg_info = run_npm_pre_phase(options, hook_env);

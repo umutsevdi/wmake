@@ -7,6 +7,7 @@
 #include <format>
 #include <stop_token>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -64,16 +65,18 @@ int main(int argc, char** argv)
         "--no-reload", disable_reload, "Disable live browser reload");
 
     wm::InitOptions init_options;
-    std::string tmpl_name = "blog";
-    bool non_interactive  = false;
+    bool non_interactive = false;
+
+    std::vector<std::string> template_names;
+    for (const wm::TemplateEntry& entry : wm::embedded_templates()) {
+        template_names.emplace_back(entry.name);
+    }
 
     auto* init_cmd = app.add_subcommand("init", "Initialize a new site");
     init_cmd->add_option("dir", init_options.target_dir, "Target directory")
         ->default_val(".");
-    init_cmd
-        ->add_option(
-            "-t,--template", tmpl_name, "Starter template (blog|minimal)")
-        ->check(CLI::IsMember({ "blog", "minimal" }))
+    init_cmd->add_option("-t,--template", init_options.tmpl, "Starter template")
+        ->check(CLI::IsMember(template_names))
         ->default_val("blog");
     init_cmd->add_option("--title", init_options.site_title, "Site title")
         ->default_val("My Site");
@@ -90,9 +93,6 @@ int main(int argc, char** argv)
     CLI11_PARSE(app, argc, argv);
 
     if (init_cmd->parsed()) {
-        init_options.tmpl
-            = tmpl_name == "minimal" ? wm::INIT_MINIMAL : wm::INIT_BLOG;
-
         if (!non_interactive && wm::is_interactive_tty()) {
             if (!wm::run_init_wizard(init_options)) {
                 wm::print_warning("init cancelled");

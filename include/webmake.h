@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <queue>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -42,6 +43,11 @@ enum EscapeMode : std::uint8_t {
     ESCAPE_HTML,
 };
 
+enum BuildMode : std::uint8_t {
+    BUILD_PROD,
+    BUILD_SERVE,
+};
+
 struct RenderContext {
     const std::vector<MarkdownDoc>& docs;
     const ComponentMap& components;
@@ -57,6 +63,7 @@ struct BuildOptions {
     std::filesystem::path output_dir = "out";
     std::size_t threads              = 0;
     bool run_npm                     = true;
+    BuildMode mode                   = BUILD_PROD;
 };
 
 struct BuildStats {
@@ -71,16 +78,21 @@ struct BuildStats {
     std::vector<std::string> warnings;
 };
 
-enum InitTemplate : std::uint8_t {
-    INIT_MINIMAL,
-    INIT_BLOG,
+struct TemplateFileEntry {
+    std::string_view rel_path;
+    std::string_view content;
+};
+
+struct TemplateEntry {
+    std::string_view name;
+    std::span<const TemplateFileEntry> files;
 };
 
 struct InitOptions {
     std::filesystem::path target_dir = ".";
     std::string site_title           = "My Site";
     std::string base_url             = "https://example.com";
-    InitTemplate tmpl                = INIT_BLOG;
+    std::string tmpl                 = "blog";
     bool run_git_init                = false;
     bool run_npm_install             = false;
     bool force                       = false;
@@ -242,6 +254,8 @@ void print_ok(std::string_view message);
 
 [[nodiscard]] std::expected<void, std::string> serve_site(
     const ServeOptions& options, const std::stop_token& stop = { });
+
+[[nodiscard]] std::span<const TemplateEntry> embedded_templates() noexcept;
 
 [[nodiscard]] std::expected<InitResult, std::string> init_project(
     const InitOptions& options);

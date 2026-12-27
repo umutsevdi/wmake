@@ -1,0 +1,25 @@
+<wm-comp
+  src="/base.html"
+  title="<wm-meta key='title' />"
+  desc="<wm-meta key='desc' default='' />">
+  <a class="back-link" href="/blog/index.html">&larr; All posts</a>
+  <article>
+    <header class="article-header">
+      <h1><wm-meta key="title" /></h1>
+      <div class="article-meta">
+        <wm-if cond="exist" type="page" key="date">
+          <time><wm-meta key="date" /></time>
+        </wm-if>
+        <wm-if cond="exist" type="page" key="author">
+          <span>&middot; <wm-meta key="author" /></span>
+        </wm-if>
+        <wm-if cond="exist" type="page" key="tags">
+          <span class="tag"><wm-meta key="tags" /></span>
+        </wm-if>
+      </div>
+    </header>
+    <div class="prose">
+      <wm-md />
+    </div>
+  </article>
+</wm-comp>

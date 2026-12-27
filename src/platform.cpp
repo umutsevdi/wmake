@@ -15,6 +15,7 @@
 #include <unistd.h>
 #endif
 
+#include <array>
 #include <cstddef>
 #include <cstdlib>
 #include <expected>
@@ -295,16 +296,44 @@ std::expected<void, std::string> run_command(const std::filesystem::path& cwd,
         flags |= CREATE_UNICODE_ENVIRONMENT;
     }
 
+    SECURITY_ATTRIBUTES sa { };
+    sa.nLength        = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+
+    HANDLE read_pipe  = nullptr;
+    HANDLE write_pipe = nullptr;
+    if (CreatePipe(&read_pipe, &write_pipe, &sa, 0) == 0) {
+        return std::unexpected("Failed to create pipe for " + args[0]);
+    }
+    SetHandleInformation(read_pipe, HANDLE_FLAG_INHERIT, 0);
+
     STARTUPINFOW si { };
-    si.cb = sizeof(si);
+    si.cb         = sizeof(si);
+    si.dwFlags    = STARTF_USESTDHANDLES;
+    si.hStdInput  = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = write_pipe;
+    si.hStdError  = write_pipe;
     PROCESS_INFORMATION pi { };
 
     const std::wstring cwd_w = cwd.wstring();
-    if (CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, FALSE, flags,
-            env_ptr, cwd_w.c_str(), &si, &pi)
-        == 0) {
+    const BOOL ok = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr,
+        TRUE, flags, env_ptr, cwd_w.c_str(), &si, &pi);
+    CloseHandle(write_pipe);
+    if (ok == 0) {
+        CloseHandle(read_pipe);
         return std::unexpected("Failed to start command: " + args[0]);
     }
+
+    std::string captured;
+    std::array<char, 4096> buf { };
+    DWORD bytes_read = 0;
+    while (ReadFile(read_pipe, buf.data(), static_cast<DWORD>(buf.size()),
+               &bytes_read, nullptr)
+            != 0
+        && bytes_read > 0) {
+        captured.append(buf.data(), bytes_read);
+    }
+    CloseHandle(read_pipe);
 
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD exit_code = 1;
@@ -313,6 +342,14 @@ std::expected<void, std::string> run_command(const std::filesystem::path& cwd,
     CloseHandle(pi.hProcess);
 
     if (exit_code != 0) {
+        while (!captured.empty()
+            && (captured.back() == '\n' || captured.back() == '\r')) {
+            captured.pop_back();
+        }
+        if (!captured.empty()) {
+            return std::unexpected(
+                "Command failed (" + args[0] + "):\n" + captured);
+        }
         return std::unexpected("Command failed: " + args[0]);
     }
     return { };
@@ -340,12 +377,24 @@ std::expected<void, std::string> run_command(const std::filesystem::path& cwd,
         return std::unexpected("Cannot run empty command");
     }
 
+    std::array<int, 2> pipe_fds { -1, -1 };
+    if (pipe(pipe_fds.data()) != 0) {
+        return std::unexpected("Failed to create pipe for " + args[0]);
+    }
+
     const auto pid = fork();
     if (pid < 0) {
+        close(pipe_fds[0]);
+        close(pipe_fds[1]);
         return std::unexpected("Failed to fork process for " + args[0]);
     }
 
     if (pid == 0) {
+        close(pipe_fds[0]);
+        dup2(pipe_fds[1], STDOUT_FILENO);
+        dup2(pipe_fds[1], STDERR_FILENO);
+        close(pipe_fds[1]);
+
         if (chdir(cwd.c_str()) != 0) {
             _exit(127);
         }
@@ -393,11 +442,31 @@ std::expected<void, std::string> run_command(const std::filesystem::path& cwd,
         _exit(127);
     }
 
+    close(pipe_fds[1]);
+    std::string captured;
+    std::array<char, 4096> buf { };
+    for (;;) {
+        const auto n = read(pipe_fds[0], buf.data(), buf.size());
+        if (n <= 0) {
+            break;
+        }
+        captured.append(buf.data(), static_cast<std::size_t>(n));
+    }
+    close(pipe_fds[0]);
+
     int status = 0;
     if (waitpid(pid, &status, 0) < 0) {
         return std::unexpected("Failed waiting for command: " + args[0]);
     }
     if (status != 0) {
+        while (!captured.empty()
+            && (captured.back() == '\n' || captured.back() == '\r')) {
+            captured.pop_back();
+        }
+        if (!captured.empty()) {
+            return std::unexpected(
+                "Command failed (" + args[0] + "):\n" + captured);
+        }
         return std::unexpected("Command failed: " + args[0]);
     }
     return { };

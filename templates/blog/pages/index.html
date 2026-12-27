@@ -1,0 +1,17 @@
+<wm-comp src="/base.html" title="__WM_SITE_TITLE__" desc="Welcome to __WM_SITE_TITLE__">
+  <section class="hero">
+    <h1>__WM_SITE_TITLE__</h1>
+    <p>Writing, notes, and static pages built with webmake.</p>
+  </section>
+  <section>
+    <div class="section-heading">
+      <h2>Latest Posts</h2>
+      <a href="/blog/index.html">All posts &rarr;</a>
+    </div>
+    <div class="post-list">
+      <wm-iter src="blog" depth="1" sort="-date" limit="5">
+        <wm-comp src="/blog/card.html" />
+      </wm-iter>
+    </div>
+  </section>
+</wm-comp>

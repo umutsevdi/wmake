@@ -7,6 +7,9 @@
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/color.hpp>
 
+#include <algorithm>
+#include <cstddef>
+#include <format>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -16,9 +19,10 @@ namespace wm {
 
 namespace {
 
-    constexpr int LEFT_WIDTH   = 46;
-    constexpr int RIGHT_WIDTH  = 34;
-    constexpr int PANEL_HEIGHT = 23;
+    constexpr int LEFT_WIDTH        = 46;
+    constexpr int RIGHT_WIDTH       = 34;
+    constexpr int PANEL_HEIGHT      = 23;
+    constexpr std::size_t MAX_FILES = 14;
 
     ftxui::Element section_title(std::string_view title)
     {
@@ -99,13 +103,22 @@ namespace {
         return opt;
     }
 
-    ftxui::Element tree_row(std::string_view branch, std::string_view name,
-        ftxui::Color fg = ftxui::Color::Default, bool muted = false)
+    ftxui::Element preview_file_row(std::string_view rel_path, bool is_last)
     {
-        auto label = ftxui::text(std::string(name)) | ftxui::color(fg);
-        if (muted) {
+        const std::string_view branch = is_last ? "└─ " : "├─ ";
+        auto label                    = ftxui::text(std::string(rel_path));
+
+        if (rel_path.find("[post]") != std::string_view::npos
+            || rel_path.find("[pre]") != std::string_view::npos) {
+            label = std::move(label) | ftxui::color(ftxui::Color::Yellow);
+        } else if (rel_path.find("[each]") != std::string_view::npos
+            || rel_path.find("[list]") != std::string_view::npos) {
+            label = std::move(label) | ftxui::color(ftxui::Color::Cyan);
+        } else if (rel_path == ".gitignore" || rel_path == "package.json"
+            || rel_path.starts_with("static/")) {
             label = std::move(label) | ftxui::dim;
         }
+
         return ftxui::hbox({
             ftxui::text(std::string(branch)) | ftxui::dim,
             std::move(label),
@@ -114,7 +127,7 @@ namespace {
 
     ftxui::Element render_preview(const std::string& target_dir,
         const std::string& site_title, const std::string& base_url,
-        bool is_minimal, bool run_git, bool run_npm)
+        const TemplateEntry& tmpl, bool run_git, bool run_npm)
     {
         const std::string root_name
             = target_dir.empty() ? "./" : (target_dir + "/");
@@ -123,33 +136,17 @@ namespace {
         tree.push_back(section_title("Preview"));
         tree.push_back(ftxui::separatorEmpty());
         tree.push_back(ftxui::text(root_name) | ftxui::bold);
-        tree.push_back(
-            tree_row("├─ ", "package.json", ftxui::Color::Default, true));
-        tree.push_back(
-            tree_row("├─ ", ".gitignore", ftxui::Color::Default, true));
-        tree.push_back(tree_row(
-            "├─ ", "static/css/style.css", ftxui::Color::Default, true));
 
-        if (is_minimal) {
-            tree.push_back(tree_row("├─ ", "comp/base.html"));
-            tree.push_back(tree_row("└─ ", "pages/index.html"));
-        } else {
-            tree.push_back(tree_row("├─ ", "comp/"));
-            tree.push_back(tree_row("│  ├─ ", "base.html"));
-            tree.push_back(tree_row("│  ├─ ", "nav.html"));
-            tree.push_back(tree_row("│  └─ ", "blog/card.html"));
-            tree.push_back(tree_row("└─ ", "pages/"));
-            tree.push_back(tree_row("   ├─ ", "index.html"));
-            tree.push_back(
-                tree_row("   ├─ ", "sitemap[post].xml", ftxui::Color::Yellow));
-            tree.push_back(
-                tree_row("   ├─ ", "rss[post].xml", ftxui::Color::Yellow));
-            tree.push_back(tree_row("   └─ ", "blog/"));
-            tree.push_back(
-                tree_row("      ├─ ", "[each].html", ftxui::Color::Cyan));
-            tree.push_back(
-                tree_row("      ├─ ", "[list].html", ftxui::Color::Cyan));
-            tree.push_back(tree_row("      └─ ", "hello-world.md"));
+        const std::size_t shown = std::min(tmpl.files.size(), MAX_FILES);
+        const bool truncated    = tmpl.files.size() > shown;
+        for (std::size_t i = 0; i < shown; ++i) {
+            const bool is_last = !truncated && (i + 1 == shown);
+            tree.push_back(preview_file_row(tmpl.files[i].rel_path, is_last));
+        }
+        if (truncated) {
+            tree.push_back(ftxui::text(std::format(
+                               "└─ ... +{} more", tmpl.files.size() - shown))
+                | ftxui::dim);
         }
 
         auto hooks_row = ftxui::hbox({
@@ -165,7 +162,7 @@ namespace {
             ftxui::separatorLight() | ftxui::dim,
             ftxui::hbox({
                 ftxui::text("files ") | ftxui::dim,
-                ftxui::text(is_minimal ? "5" : "12"),
+                ftxui::text(std::to_string(tmpl.files.size())),
             }),
             ftxui::hbox({
                 ftxui::text("title ") | ftxui::dim,
@@ -191,18 +188,28 @@ namespace {
 
 bool run_init_wizard(InitOptions& options)
 {
+    const auto all_tmpls = embedded_templates();
+    if (all_tmpls.empty()) {
+        return false;
+    }
+
     std::string target_dir = options.target_dir.string();
     std::string site_title = options.site_title;
     std::string base_url   = options.base_url;
-    int tmpl_index         = options.tmpl == INIT_MINIMAL ? 1 : 0;
     bool run_git           = options.run_git_init;
     bool run_npm           = options.run_npm_install;
     bool confirmed         = false;
 
-    const std::vector<std::string> templates = {
-        "Blog     [each], [list], sitemap & rss",
-        "Minimal  base layout + index.html",
-    };
+    std::vector<std::string> template_labels;
+    template_labels.reserve(all_tmpls.size());
+    int tmpl_index = 0;
+    for (std::size_t i = 0; i < all_tmpls.size(); ++i) {
+        template_labels.push_back(std::format(
+            "{:<10} ({} files)", all_tmpls[i].name, all_tmpls[i].files.size()));
+        if (all_tmpls[i].name == options.tmpl) {
+            tmpl_index = static_cast<int>(i);
+        }
+    }
 
     auto screen = ftxui::ScreenInteractive::FitComponent();
 
@@ -211,7 +218,7 @@ bool run_init_wizard(InitOptions& options)
     auto url_input
         = ftxui::Input(field_option(&base_url, "https://example.com"));
     auto tmpl_radio
-        = ftxui::Radiobox(make_radio_option(&templates, &tmpl_index));
+        = ftxui::Radiobox(make_radio_option(&template_labels, &tmpl_index));
     auto git_check = ftxui::Checkbox(
         make_checkbox_option("Initialize git repository", &run_git));
     auto npm_check
@@ -283,8 +290,10 @@ bool run_init_wizard(InitOptions& options)
             | ftxui::size(ftxui::WIDTH, ftxui::EQUAL, LEFT_WIDTH)
             | ftxui::size(ftxui::HEIGHT, ftxui::EQUAL, PANEL_HEIGHT);
 
+        const auto selected_idx = static_cast<std::size_t>(
+            std::clamp(tmpl_index, 0, static_cast<int>(all_tmpls.size()) - 1));
         auto right_panel = render_preview(target_dir, site_title, base_url,
-            tmpl_index == 1, run_git, run_npm);
+            all_tmpls[selected_idx], run_git, run_npm);
 
         auto body = ftxui::hbox({
             std::move(left_panel),
@@ -329,10 +338,12 @@ bool run_init_wizard(InitOptions& options)
         return false;
     }
 
+    const auto chosen_idx = static_cast<std::size_t>(
+        std::clamp(tmpl_index, 0, static_cast<int>(all_tmpls.size()) - 1));
     options.target_dir   = target_dir.empty() ? "." : target_dir;
     options.site_title   = site_title.empty() ? "My Site" : site_title;
     options.base_url     = base_url.empty() ? "https://example.com" : base_url;
-    options.tmpl         = tmpl_index == 1 ? INIT_MINIMAL : INIT_BLOG;
+    options.tmpl         = std::string(all_tmpls[chosen_idx].name);
     options.run_git_init = run_git;
     options.run_npm_install = run_npm;
     return true;

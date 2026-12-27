@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+<channel>
+  <title>__WM_SITE_TITLE__</title>
+  <link>__WM_BASE_URL__</link>
+<wm-iter src="blog" depth="1" accept="*.html" ignore="index.html" sort="-date">
+  <item>
+    <title><wm-meta key="title" /></title>
+    <link>__WM_BASE_URL__<wm-meta key="url" /></link>
+    <description><wm-meta key="desc" /></description>
+  </item>
+</wm-iter>
+</channel>
+</rss>

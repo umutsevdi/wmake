@@ -1,0 +1,24 @@
+<a
+  data-post-card
+  data-search="<wm-meta key='title' /> <wm-meta key='desc' default='' /> <wm-meta key='tags' default='' />"
+  href="<wm-meta key='url' />"
+  class="group block rounded-lg border border-zinc-200 bg-zinc-50/60 p-5 transition hover:border-zinc-300 hover:bg-zinc-100/70 dark:border-zinc-800 dark:bg-zinc-900/50 dark:hover:border-zinc-700 dark:hover:bg-zinc-900">
+  <div class="mb-2 flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+    <wm-if cond="exist" type="page" key="date">
+      <time><wm-meta key="date" /></time>
+    </wm-if>
+    <wm-if cond="exist" type="page" key="tags">
+      <span class="rounded-full border border-zinc-200 bg-white px-2 py-0.5 text-[11px] font-medium text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+        <wm-meta key="tags" />
+      </span>
+    </wm-if>
+  </div>
+  <h3 class="text-lg font-semibold tracking-tight text-zinc-900 transition group-hover:text-teal-700 dark:text-zinc-100 dark:group-hover:text-teal-400">
+    <wm-meta key="title" />
+  </h3>
+  <wm-if cond="exist" type="page" key="desc">
+    <p class="mt-1.5 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
+      <wm-meta key="desc" />
+    </p>
+  </wm-if>
+</a>

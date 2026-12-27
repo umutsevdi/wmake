@@ -1,0 +1,19 @@
+{
+  "name": "__WM_PKG_NAME__",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "webmake build",
+    "dev": "webmake serve",
+    "typecheck": "tsc --noEmit",
+    "webmake:post": "node scripts/build-assets.mjs"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.1.0",
+    "@tailwindcss/typography": "^0.5.16",
+    "esbuild": "^0.25.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "^5.8.0"
+  }
+}

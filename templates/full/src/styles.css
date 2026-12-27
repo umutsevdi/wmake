@@ -1,0 +1,14 @@
+@import "tailwindcss";
+@plugin "@tailwindcss/typography";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+    html {
+        scroll-behavior: smooth;
+    }
+
+    body {
+        @apply bg-white text-zinc-900 antialiased selection:bg-teal-500/20 dark:bg-zinc-950 dark:text-zinc-100;
+    }
+}

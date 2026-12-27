@@ -147,9 +147,73 @@ add_library(webmake_lib STATIC
     src/init.cpp
 )
 
+set(WM_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(WM_TEMPLATES_HEADER "${WM_GENERATED_DIR}/embedded_templates.h")
+file(MAKE_DIRECTORY "${WM_GENERATED_DIR}")
+
+file(GLOB WM_TEMPLATE_DIRS LIST_DIRECTORIES true CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/templates/*")
+list(SORT WM_TEMPLATE_DIRS)
+
+set(WM_EMBED_CODE "#pragma once\n\n#include \"webmake.h\"\n\n#include <array>\n#include <cstddef>\n#include <span>\n#include <string_view>\n\nnamespace wm::embedded {\n\n")
+set(WM_TEMPLATE_ENTRIES "")
+set(WM_FILE_IDX 0)
+set(WM_TMPL_IDX 0)
+
+foreach(WM_TMPL_DIR ${WM_TEMPLATE_DIRS})
+    if(NOT IS_DIRECTORY "${WM_TMPL_DIR}")
+        continue()
+    endif()
+    get_filename_component(WM_TMPL_NAME "${WM_TMPL_DIR}" NAME)
+    file(GLOB_RECURSE WM_TMPL_FILES CONFIGURE_DEPENDS "${WM_TMPL_DIR}/*")
+    list(SORT WM_TMPL_FILES)
+
+    set(WM_FILE_ENTRIES "")
+    set(WM_FILE_COUNT 0)
+    foreach(WM_FILE ${WM_TMPL_FILES})
+        if(IS_DIRECTORY "${WM_FILE}")
+            continue()
+        endif()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${WM_FILE}")
+        file(RELATIVE_PATH WM_REL "${WM_TMPL_DIR}" "${WM_FILE}")
+        file(READ "${WM_FILE}" WM_HEX HEX)
+        string(LENGTH "${WM_HEX}" WM_HEX_LEN)
+        math(EXPR WM_BYTE_LEN "${WM_HEX_LEN} / 2")
+
+        if(WM_BYTE_LEN GREATER 0)
+            string(REGEX REPLACE "([0-9a-f][0-9a-f])" "static_cast<char>(0x\\1)," WM_BYTES "${WM_HEX}")
+            string(APPEND WM_EMBED_CODE "inline constexpr std::array<char, ${WM_BYTE_LEN}> FILE_DATA_${WM_FILE_IDX} = { ${WM_BYTES} };\n")
+            string(APPEND WM_FILE_ENTRIES "    TemplateFileEntry { \"${WM_REL}\", std::string_view(FILE_DATA_${WM_FILE_IDX}.data(), FILE_DATA_${WM_FILE_IDX}.size()) },\n")
+        else()
+            string(APPEND WM_FILE_ENTRIES "    TemplateFileEntry { \"${WM_REL}\", std::string_view {} },\n")
+        endif()
+
+        math(EXPR WM_FILE_IDX "${WM_FILE_IDX} + 1")
+        math(EXPR WM_FILE_COUNT "${WM_FILE_COUNT} + 1")
+    endforeach()
+
+    string(APPEND WM_EMBED_CODE "inline constexpr std::array<TemplateFileEntry, ${WM_FILE_COUNT}> TMPL_FILES_${WM_TMPL_IDX} = {\n${WM_FILE_ENTRIES}};\n\n")
+    string(APPEND WM_TEMPLATE_ENTRIES "    TemplateEntry { \"${WM_TMPL_NAME}\", TMPL_FILES_${WM_TMPL_IDX} },\n")
+    math(EXPR WM_TMPL_IDX "${WM_TMPL_IDX} + 1")
+endforeach()
+
+string(APPEND WM_EMBED_CODE "inline constexpr std::array<TemplateEntry, ${WM_TMPL_IDX}> ALL_TEMPLATES = {\n${WM_TEMPLATE_ENTRIES}};\n\n} // namespace wm::embedded\n")
+
+set(WM_WRITE_EMBED TRUE)
+if(EXISTS "${WM_TEMPLATES_HEADER}")
+    file(READ "${WM_TEMPLATES_HEADER}" WM_EXISTING_EMBED)
+    if("${WM_EXISTING_EMBED}" STREQUAL "${WM_EMBED_CODE}")
+        set(WM_WRITE_EMBED FALSE)
+    endif()
+endif()
+if(WM_WRITE_EMBED)
+    file(WRITE "${WM_TEMPLATES_HEADER}" "${WM_EMBED_CODE}")
+endif()
+
 target_include_directories(webmake_lib
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
+    PRIVATE
+        ${WM_GENERATED_DIR}
 )
 
 target_compile_features(webmake_lib PUBLIC cxx_std_23)

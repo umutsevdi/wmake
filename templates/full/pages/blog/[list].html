@@ -1,0 +1,25 @@
+<wm-comp src="/base.html" title="Blog - __WM_SITE_TITLE__" desc="All blog posts">
+  <header class="mb-8">
+    <h1 class="text-3xl font-bold tracking-tight text-zinc-950 dark:text-white">Blog</h1>
+    <p class="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
+      All articles published on __WM_SITE_TITLE__.
+    </p>
+    <div class="mt-5">
+      <input
+        id="post-filter"
+        type="search"
+        placeholder="Filter posts by title, description, or tag..."
+        class="w-full rounded-md border border-zinc-300 bg-white px-3.5 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-teal-600 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:focus:border-teal-400">
+    </div>
+  </header>
+
+  <div class="flex flex-col gap-3">
+    <wm-iter sort="-date">
+      <wm-comp src="/blog/card.html" />
+    </wm-iter>
+  </div>
+
+  <p id="post-filter-empty" class="hidden py-8 text-center text-sm text-zinc-500 dark:text-zinc-400">
+    No matching posts found.
+  </p>
+</wm-comp>

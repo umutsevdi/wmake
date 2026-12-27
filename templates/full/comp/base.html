@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title><wm-meta key="title" default="__WM_SITE_TITLE__" /></title>
+  <meta name="description" content="<wm-meta key='desc' default='' />">
+  <link rel="alternate" type="application/rss+xml" title="__WM_SITE_TITLE__" href="/rss.xml">
+  <link rel="stylesheet" href="/static/app.css">
+  <script>
+    (function () {
+      var saved = localStorage.getItem("wm-theme");
+      var dark = saved === "dark" || (!saved && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      if (dark) document.documentElement.classList.add("dark");
+    })();
+  </script>
+</head>
+<body class="flex min-h-screen flex-col">
+  <wm-comp src="/nav.html" brand="__WM_SITE_TITLE__" />
+  <main class="mx-auto w-full max-w-3xl flex-1 px-5 py-12 sm:py-16">
+    <wm-comp-body />
+  </main>
+  <wm-comp src="/footer.html" />
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

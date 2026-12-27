@@ -363,7 +363,7 @@ TEST_CASE("init_project scaffolds valid minimal and blog projects")
         init_opts.target_dir = dir;
         init_opts.site_title = "Dev Notes";
         init_opts.base_url   = "https://devnotes.test/";
-        init_opts.tmpl       = wm::INIT_BLOG;
+        init_opts.tmpl       = "blog";
 
         const auto init_res = wm::init_project(init_opts);
         REQUIRE(init_res.has_value());
@@ -403,7 +403,7 @@ TEST_CASE("init_project scaffolds valid minimal and blog projects")
         wm::InitOptions init_opts;
         init_opts.target_dir = dir;
         init_opts.site_title = "Minimal";
-        init_opts.tmpl       = wm::INIT_MINIMAL;
+        init_opts.tmpl       = "minimal";
 
         const auto init_res = wm::init_project(init_opts);
         REQUIRE(init_res.has_value());
@@ -416,6 +416,38 @@ TEST_CASE("init_project scaffolds valid minimal and blog projects")
         const auto build_res = wm::build_site(build_opts);
         REQUIRE(build_res.has_value());
         CHECK(read_all(dir / "out/index.html").find("<title>Minimal</title>")
+            != std::string::npos);
+    }
+
+    SUBCASE("full template scaffolds and builds cleanly")
+    {
+        const auto dir = root / "my-full";
+        wm::InitOptions init_opts;
+        init_opts.target_dir = dir;
+        init_opts.site_title = "Modern Site";
+        init_opts.base_url   = "https://modern.test";
+        init_opts.tmpl       = "full";
+
+        const auto init_res = wm::init_project(init_opts);
+        REQUIRE(init_res.has_value());
+        CHECK(std::filesystem::exists(dir / "tsconfig.json"));
+        CHECK(std::filesystem::exists(dir / "src/main.ts"));
+        CHECK(std::filesystem::exists(dir / "src/styles.css"));
+        CHECK(std::filesystem::exists(dir / "scripts/build-assets.mjs"));
+
+        wm::BuildOptions build_opts;
+        build_opts.input_dir  = dir;
+        build_opts.output_dir = dir / "out";
+        build_opts.run_npm    = false;
+
+        const auto build_res = wm::build_site(build_opts);
+        REQUIRE(build_res.has_value());
+        CHECK(build_res->warnings.empty());
+        CHECK(
+            read_all(dir / "out/index.html").find("<title>Modern Site</title>")
+            != std::string::npos);
+        CHECK(read_all(dir / "out/sitemap.xml")
+                  .find("https://modern.test/blog/hello-world.html")
             != std::string::npos);
     }
 

@@ -1,0 +1,31 @@
+<wm-comp
+  src="/base.html"
+  title="<wm-meta key='title' />"
+  desc="<wm-meta key='desc' default='' />">
+  <a href="/blog/index.html" class="mb-6 inline-flex items-center text-sm text-zinc-500 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100">
+    &larr; All posts
+  </a>
+  <article>
+    <header class="mb-8 border-b border-zinc-200 pb-6 dark:border-zinc-800">
+      <h1 class="text-3xl font-bold tracking-tight text-zinc-950 sm:text-4xl dark:text-white">
+        <wm-meta key="title" />
+      </h1>
+      <div class="mt-3 flex flex-wrap items-center gap-2.5 text-sm text-zinc-500 dark:text-zinc-400">
+        <wm-if cond="exist" type="page" key="date">
+          <time><wm-meta key="date" /></time>
+        </wm-if>
+        <wm-if cond="exist" type="page" key="author">
+          <span>&middot; <wm-meta key="author" /></span>
+        </wm-if>
+        <wm-if cond="exist" type="page" key="tags">
+          <span class="rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-0.5 text-xs font-medium text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
+            <wm-meta key="tags" />
+          </span>
+        </wm-if>
+      </div>
+    </header>
+    <div class="prose prose-zinc max-w-none dark:prose-invert prose-a:text-teal-700 dark:prose-a:text-teal-400 prose-pre:border prose-pre:border-zinc-200 dark:prose-pre:border-zinc-800">
+      <wm-md />
+    </div>
+  </article>
+</wm-comp>
