@@ -38,6 +38,7 @@ Running bare `webmake` defaults to `build`.
 | `-i, --input <dir>` | `.` | Site root directory (must contain `pages/`) |
 | `-o, --output <dir>` | `out` | Output directory |
 | `-j, --jobs <n>` | `0` | Worker thread count (`0` = automatic) |
+| `--no-npm` | off | Skip automatic `npm install` and `package.json` hook scripts |
 | `-h, --help` | | Print help message |
 
 Examples:
@@ -81,6 +82,15 @@ my-site/
 - **`pages/<dir>/[list].html`** — Rendered to `out/<dir>/index.html`. Having both `index.html` and `[list].html` in the same directory fails the build.
 - **`pages/<dir>/<name>[pre].<ext>`** — Runs **before** the main HTML phase and writes to `out/<dir>/<name>.<ext>`. Inside a `[pre]` file, `<wm-iter>` iterates over source files in `pages/`.
 - **`pages/<dir>/<name>[post].<ext>`** — Runs **after** the main HTML and static phases and writes to `out/<dir>/<name>.<ext>` (works with any text/XML/HTML extension, such as `sitemap[post].xml` or `rss[post].xml`). Inside a `[post]` file, `<wm-iter>` iterates over generated output artifacts in `out/` (preserving frontmatter metadata on Markdown-generated HTML pages).
+- **Stale cleanup** — On every successful build, files in `out/` that are no longer produced by the build (and resulting empty directories) are automatically removed.
+
+### `package.json` & `node_modules` Orchestration
+
+When `package.json` is present in the site root (unless `--no-npm` is passed):
+
+1. If `dependencies` or `devDependencies` is non-empty and `node_modules/` does not exist, `webmake` automatically runs `npm install`.
+2. If `"webmake:pre"` is defined in `package.json` `"scripts"`, `webmake` runs `npm run webmake:pre` **before** copying `static/` and rendering pages.
+3. If `"webmake:post"` is defined in `package.json` `"scripts"`, `webmake` runs `npm run webmake:post` **after** rendering and stale-file pruning (ideal for CSS/JS tools like Tailwind or esbuild scanning `out/`). Both hooks receive `WEBMAKE_INPUT` and `WEBMAKE_OUT` environment variables pointing to the resolved site and output directories.
 
 ---
 
@@ -123,9 +133,9 @@ Inserts the rendered HTML body of the active Markdown file (inside `[each].html`
 </main>
 ```
 
-### `<wm-meta key="..." [type="comp|page"] [default="..."] />`
+### `<wm-meta key="..." [type="comp|page"] [default="..."] [raw="true"] />`
 
-Inserts a metadata value from component arguments or the active page/Markdown frontmatter. When `type` is omitted, component arguments shadow page metadata (checks component args first, then page frontmatter). Pass `type="comp"` or `type="page"` to force one source explicitly.
+Inserts a metadata value from component arguments or the active page/Markdown frontmatter. When `type` is omitted, component arguments shadow page metadata (checks component args first, then page frontmatter). Pass `type="comp"` or `type="page"` to force one source explicitly. Values are automatically HTML/XML-escaped in `.html`/`.xml` outputs unless `raw="true"` is set.
 
 If the key is missing, outputs `default`—or emits a build warning and outputs an empty string if no `default` is set. Works in element bodies, `<title>`, quoted HTML attribute values, and component arguments:
 
@@ -187,6 +197,7 @@ Works in `[list].html`, `[pre]`/`[post]` files, regular `.html` pages, and compo
 | `accept` | `*.md` | Comma-separated glob pattern(s) (`*`, `?`) files must match |
 | `ignore` | *(empty)* | Comma-separated glob pattern(s) to exclude |
 | `sort` | *(path asc)* | Frontmatter key to sort by ascending (`date`) or descending (`-date`) |
+| `limit` | *(unlimited)* | Maximum number of entries to render (applied after `sort`) |
 
 Example in `pages/blog/[list].html`:
 

@@ -9,10 +9,20 @@ project(
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
     set(CMAKE_POLICY_VERSION_MINIMUM 3.5)
+endif()
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE "Debug")
+endif()
+if(MSVC)
+    add_compile_options(/W4 /utf-8)
+else()
+    add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+if(WIN32)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN NOGDI)
 endif()
 
 include(FetchContent)
@@ -112,6 +122,7 @@ target_include_directories(webmake_tree_sitter
 )
 
 add_library(webmake_lib STATIC
+    src/platform.cpp
     src/thread_pool.cpp
     src/markdown.cpp
     src/template_engine.cpp
@@ -126,10 +137,15 @@ target_include_directories(webmake_lib
 
 target_compile_features(webmake_lib PUBLIC cxx_std_23)
 
+target_compile_definitions(webmake_lib
+    PUBLIC
+        $<$<BOOL:${WIN32}>:NOMINMAX WIN32_LEAN_AND_MEAN>
+)
+
 target_compile_options(webmake_lib
     PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>
-        $<$<CXX_COMPILER_ID:MSVC>:/W4>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4 /utf-8>
 )
 
 target_link_libraries(webmake_lib
@@ -148,7 +164,7 @@ target_compile_features(webmake PRIVATE cxx_std_23)
 target_compile_options(webmake
     PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>
-        $<$<CXX_COMPILER_ID:MSVC>:/W4>
+        $<$<CXX_COMPILER_ID:MSVC>:/W4 /utf-8>
 )
 
 target_link_libraries(webmake
@@ -170,7 +186,7 @@ if(BUILD_TESTING)
     target_compile_options(webmake_tests
         PRIVATE
             $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>
-            $<$<CXX_COMPILER_ID:MSVC>:/W4>
+            $<$<CXX_COMPILER_ID:MSVC>:/W4 /utf-8>
     )
 
     target_link_libraries(webmake_tests

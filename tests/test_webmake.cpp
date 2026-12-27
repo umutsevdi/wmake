@@ -28,6 +28,24 @@ void write_file(const std::filesystem::path& path, std::string_view text)
     out << text;
 }
 
+void set_test_env(const char* key, const char* value)
+{
+#ifdef _WIN32
+    _putenv_s(key, value);
+#else
+    setenv(key, value, 1);
+#endif
+}
+
+void unset_test_env(const char* key)
+{
+#ifdef _WIN32
+    _putenv_s(key, "");
+#else
+    unsetenv(key);
+#endif
+}
+
 } // namespace
 
 TEST_CASE("constexpr glob_match handles wildcards and comma lists")
@@ -399,8 +417,8 @@ TEST_CASE("init_project scaffolds valid minimal and blog projects")
 
 TEST_CASE("wm-getenv and wm-if handle page, comp, and env conditions")
 {
-    setenv("WM_TEST_ENV", "Release", 1);
-    unsetenv("WM_TEST_MISSING");
+    set_test_env("WM_TEST_ENV", "Release");
+    unset_test_env("WM_TEST_MISSING");
 
     std::vector<wm::MarkdownDoc> docs;
     wm::MarkdownDoc doc;
@@ -468,7 +486,7 @@ TEST_CASE("wm-getenv and wm-if handle page, comp, and env conditions")
             ctx);
     CHECK_FALSE(bad_if.has_value());
 
-    unsetenv("WM_TEST_ENV");
+    unset_test_env("WM_TEST_ENV");
 }
 
 TEST_CASE("missing substitutions emit warnings without failing the build")
@@ -480,7 +498,7 @@ TEST_CASE("missing substitutions emit warnings without failing the build")
     const auto site = root / "site";
     const auto out  = root / "out";
 
-    unsetenv("WM_TEST_UNSET_VAR");
+    unset_test_env("WM_TEST_UNSET_VAR");
 
     write_file(site / "comp/box.html",
         "<p><wm-meta key=\"missing_prop\" /></p>"
@@ -521,6 +539,122 @@ TEST_CASE("missing substitutions emit warnings without failing the build")
 
     CHECK(read_all(out / "index.html") == "<p></p><p>ok</p><span></span>");
     CHECK(read_all(out / "blog/p.html") == "<h1>Post</h1><p></p>");
+
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE(
+    "html escaping avoids double-escaping across components and supports raw")
+{
+    std::vector<wm::MarkdownDoc> docs;
+    wm::MarkdownDoc doc;
+    doc.rel_path = "blog/p.md";
+    doc.rel_dir  = "blog";
+    doc.filename = "p.md";
+    doc.slug     = "p";
+    doc.url      = "/blog/p.html";
+    doc.meta     = {
+        { "title", "R&D \"Notes\" <v1>" },
+        { "badge", "<b>OK</b>" },
+    };
+    docs.push_back(doc);
+
+    wm::ComponentMap comps = {
+        { "base.html",
+            "<title><wm-meta key=\"title\" /></title>"
+            "<meta content=\"<wm-meta key='title' />\">"
+            "<wm-meta key=\"badge\" raw=\"true\" />" },
+    };
+
+    const wm::RenderContext ctx { docs, comps, "blog", &docs[0] };
+    const auto rendered = wm::render_html_template(
+        "<wm-comp src=\"/base.html\" title=\"<wm-meta key='title' />\" />",
+        ctx);
+    REQUIRE(rendered.has_value());
+    CHECK(*rendered
+        == "<title>R&amp;D &quot;Notes&quot; &lt;v1&gt;</title>"
+           "<meta content=\"R&amp;D &quot;Notes&quot; &lt;v1&gt;\">"
+           "<b>OK</b>");
+}
+
+TEST_CASE("wm-iter limit applies after sorting")
+{
+    std::vector<wm::MarkdownDoc> docs;
+    for (const auto& [slug, date] :
+        std::vector<std::pair<std::string, std::string>> {
+            { "a", "2026-01-01" },
+            { "b", "2026-01-03" },
+            { "c", "2026-01-02" },
+        }) {
+        wm::MarkdownDoc d;
+        d.rel_path = "blog/" + slug + ".md";
+        d.rel_dir  = "blog";
+        d.filename = slug + ".md";
+        d.slug     = slug;
+        d.url      = "/blog/" + slug + ".html";
+        d.meta     = { { "slug", slug }, { "date", date } };
+        docs.push_back(std::move(d));
+    }
+
+    const wm::ComponentMap comps;
+    const wm::RenderContext ctx { docs, comps, ".", nullptr };
+    const auto rendered = wm::render_html_template(
+        "<wm-iter src=\"blog\" sort=\"-date\" limit=\"2\">"
+        "<wm-meta key=\"slug\" />,"
+        "</wm-iter>",
+        ctx);
+    REQUIRE(rendered.has_value());
+    CHECK(*rendered == "b,c,");
+}
+
+TEST_CASE(
+    "build_site prunes stale outputs and runs npm hooks from package.json")
+{
+    const auto root
+        = std::filesystem::temp_directory_path() / "webmake_test_prune_npm";
+    std::filesystem::remove_all(root);
+
+    const auto site = root / "site";
+    const auto out  = root / "out";
+
+    write_file(site / "pages/index.html", "<h1>Home</h1>");
+    write_file(site / "pages/old.html", "<h1>Old</h1>");
+    write_file(site / "static/keep.txt", "keep");
+
+    wm::BuildOptions opts;
+    opts.input_dir  = site;
+    opts.output_dir = out;
+
+    const auto first = wm::build_site(opts);
+    REQUIRE(first.has_value());
+    CHECK(std::filesystem::exists(out / "old.html"));
+
+    std::filesystem::remove(site / "pages/old.html");
+    write_file(out / "ghost/stale.html", "stale");
+
+    const auto second = wm::build_site(opts);
+    REQUIRE(second.has_value());
+    CHECK(second->pruned_files == 2);
+    CHECK_FALSE(std::filesystem::exists(out / "old.html"));
+    CHECK_FALSE(std::filesystem::exists(out / "ghost/stale.html"));
+    CHECK_FALSE(std::filesystem::exists(out / "ghost"));
+    CHECK(std::filesystem::exists(out / "index.html"));
+    CHECK(std::filesystem::exists(out / "static/keep.txt"));
+
+    write_file(site / "package.json",
+        R"({
+  "name": "hook-test",
+  "version": "0.1.0",
+  "scripts": {
+    "webmake:pre": "node -e \"const fs=require('fs');fs.mkdirSync('static',{recursive:true});fs.writeFileSync('static/from-pre.txt','pre')\"",
+    "webmake:post": "node -e \"const fs=require('fs'),p=require('path');fs.writeFileSync(p.join(process.env.WEBMAKE_OUT,'from-post.txt'),'post')\""
+  }
+})");
+
+    const auto third = wm::build_site(opts);
+    REQUIRE(third.has_value());
+    CHECK(read_all(out / "static/from-pre.txt") == "pre");
+    CHECK(read_all(out / "from-post.txt") == "post");
 
     std::filesystem::remove_all(root);
 }

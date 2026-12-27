@@ -1,14 +1,9 @@
 #include "webmake.h"
 
-#include <sys/wait.h>
-#include <unistd.h>
-
 #include <cctype>
 #include <expected>
 #include <filesystem>
 #include <format>
-#include <fstream>
-#include <ios>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -54,63 +49,6 @@ namespace {
             url.remove_suffix(1);
         }
         return std::string(url);
-    }
-
-    std::expected<void, std::string> write_generated_file(
-        const std::filesystem::path& path, std::string_view contents)
-    {
-        std::error_code ec;
-        if (path.has_parent_path()) {
-            std::filesystem::create_directories(path.parent_path(), ec);
-            if (ec) {
-                return std::unexpected("Failed to create directory "
-                    + path.parent_path().string() + ": " + ec.message());
-            }
-        }
-
-        std::ofstream output(path, std::ios::binary | std::ios::trunc);
-        if (!output) {
-            return std::unexpected("Failed to write file: " + path.string());
-        }
-        output.write(
-            contents.data(), static_cast<std::streamsize>(contents.size()));
-        if (!output) {
-            return std::unexpected(
-                "Error while writing file: " + path.string());
-        }
-        return { };
-    }
-
-    std::expected<void, std::string> run_subcommand(
-        const std::filesystem::path& cwd, const std::vector<std::string>& args)
-    {
-        const auto pid = fork();
-        if (pid < 0) {
-            return std::unexpected("Failed to fork process for " + args[0]);
-        }
-
-        if (pid == 0) {
-            if (chdir(cwd.c_str()) != 0) {
-                _exit(127);
-            }
-            std::vector<char*> argv;
-            argv.reserve(args.size() + 1);
-            for (const std::string& arg : args) {
-                argv.push_back(const_cast<char*>(arg.c_str()));
-            }
-            argv.push_back(nullptr);
-            execvp(argv[0], argv.data());
-            _exit(127);
-        }
-
-        int status = 0;
-        if (waitpid(pid, &status, 0) < 0) {
-            return std::unexpected("Failed waiting for command: " + args[0]);
-        }
-        if (status != 0) {
-            return std::unexpected("Command failed: " + args[0]);
-        }
-        return { };
     }
 
     constexpr std::string_view DEFAULT_CSS = R"(body {
@@ -358,8 +296,9 @@ std::expected<InitResult, std::string> init_project(const InitOptions& options)
     }
 
     for (const GeneratedFile& file : files) {
-        const auto dst = options.target_dir / file.rel_path;
-        if (auto res = write_generated_file(dst, file.contents); !res) {
+        if (auto res
+            = write_file(options.target_dir / file.rel_path, file.contents);
+            !res) {
             return std::unexpected(std::move(res.error()));
         }
     }
@@ -368,7 +307,7 @@ std::expected<InitResult, std::string> init_project(const InitOptions& options)
     result.files_created = files.size();
 
     if (options.run_git_init) {
-        if (auto res = run_subcommand(options.target_dir, { "git", "init" });
+        if (auto res = run_command(options.target_dir, { "git", "init" });
             !res) {
             return std::unexpected(std::move(res.error()));
         }
@@ -376,7 +315,7 @@ std::expected<InitResult, std::string> init_project(const InitOptions& options)
     }
 
     if (options.run_npm_install) {
-        if (auto res = run_subcommand(options.target_dir, { "npm", "install" });
+        if (auto res = run_command(options.target_dir, { "npm", "install" });
             !res) {
             return std::unexpected(std::move(res.error()));
         }

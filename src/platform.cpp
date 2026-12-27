@@ -1,0 +1,353 @@
+#include "webmake.h"
+
+#ifdef _WIN32
+#include <io.h>
+#include <windows.h>
+
+#include <cstdio>
+#include <cwchar>
+#else
+#ifdef __APPLE__
+#include <crt_externs.h>
+#endif
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+
+#include <cstddef>
+#include <cstdlib>
+#include <expected>
+#include <filesystem>
+#include <fstream>
+#include <ios>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <vector>
+
+namespace wm {
+
+std::expected<std::string, std::string> read_file(
+    const std::filesystem::path& path)
+{
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        return std::unexpected("Failed to open file: " + path.string());
+    }
+    std::ostringstream buffer;
+    buffer << input.rdbuf();
+    return buffer.str();
+}
+
+std::expected<void, std::string> write_file(
+    const std::filesystem::path& path, std::string_view contents)
+{
+    std::error_code ec;
+    if (path.has_parent_path()) {
+        std::filesystem::create_directories(path.parent_path(), ec);
+        if (ec) {
+            return std::unexpected("Failed to create directory "
+                + path.parent_path().string() + ": " + ec.message());
+        }
+    }
+
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    if (!output) {
+        return std::unexpected("Failed to write file: " + path.string());
+    }
+
+    output.write(
+        contents.data(), static_cast<std::streamsize>(contents.size()));
+    if (!output) {
+        return std::unexpected("Error while writing file: " + path.string());
+    }
+    return { };
+}
+
+std::expected<void, std::string> copy_file_overwrite(
+    const std::filesystem::path& src, const std::filesystem::path& dst)
+{
+    std::error_code ec;
+    if (dst.has_parent_path()) {
+        std::filesystem::create_directories(dst.parent_path(), ec);
+        if (ec) {
+            return std::unexpected("Failed to create directory "
+                + dst.parent_path().string() + ": " + ec.message());
+        }
+    }
+
+    std::filesystem::copy_file(
+        src, dst, std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {
+        return std::unexpected(
+            "Failed to copy file " + src.string() + ": " + ec.message());
+    }
+    return { };
+}
+
+std::optional<std::string> get_env(std::string_view key)
+{
+    if (key.empty()) {
+        return std::nullopt;
+    }
+    const std::string name(key);
+#ifdef _WIN32
+    char* raw       = nullptr;
+    std::size_t len = 0;
+    if (_dupenv_s(&raw, &len, name.c_str()) != 0 || raw == nullptr) {
+        return std::nullopt;
+    }
+    std::string val(raw);
+    std::free(raw);
+    return val;
+#else
+    const char* val = std::getenv(name.c_str());
+    if (val == nullptr) {
+        return std::nullopt;
+    }
+    return std::string(val);
+#endif
+}
+
+bool is_interactive_tty() noexcept
+{
+#ifdef _WIN32
+    return (_isatty(_fileno(stdin)) != 0) && (_isatty(_fileno(stdout)) != 0);
+#else
+    return (isatty(STDIN_FILENO) != 0) && (isatty(STDOUT_FILENO) != 0);
+#endif
+}
+
+#ifdef _WIN32
+
+namespace {
+
+    std::wstring utf8_to_wide(std::string_view input)
+    {
+        if (input.empty()) {
+            return { };
+        }
+        const int needed = MultiByteToWideChar(CP_UTF8, 0, input.data(),
+            static_cast<int>(input.size()), nullptr, 0);
+        std::wstring out(static_cast<std::size_t>(needed), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, input.data(),
+            static_cast<int>(input.size()), out.data(), needed);
+        return out;
+    }
+
+    std::wstring quote_win_arg(std::string_view arg)
+    {
+        const std::wstring w = utf8_to_wide(arg);
+        if (!w.empty() && w.find_first_of(L" \t\n\v\"") == std::wstring::npos) {
+            return w;
+        }
+
+        std::wstring out;
+        out.push_back(L'"');
+        for (std::size_t i = 0; i < w.size();) {
+            std::size_t backslashes = 0;
+            while (i < w.size() && w[i] == L'\\') {
+                ++backslashes;
+                ++i;
+            }
+            if (i == w.size()) {
+                out.append(backslashes * 2, L'\\');
+            } else if (w[i] == L'"') {
+                out.append(backslashes * 2 + 1, L'\\');
+                out.push_back(L'"');
+                ++i;
+            } else {
+                out.append(backslashes, L'\\');
+                out.push_back(w[i]);
+                ++i;
+            }
+        }
+        out.push_back(L'"');
+        return out;
+    }
+
+    std::wstring build_win_env_block(const EnvList& overrides)
+    {
+        std::vector<std::wstring> entries;
+        wchar_t* raw = GetEnvironmentStringsW();
+        if (raw != nullptr) {
+            for (const wchar_t* p = raw; *p != L'\0'; p += std::wcslen(p) + 1) {
+                const std::wstring_view entry(p);
+                const std::size_t eq         = entry.find(L'=');
+                const std::wstring_view name = eq == std::wstring_view::npos
+                    ? entry
+                    : entry.substr(0, eq);
+                bool replaced                = false;
+                for (const auto& [k, v] : overrides) {
+                    if (_wcsicmp(
+                            std::wstring(name).c_str(), utf8_to_wide(k).c_str())
+                        == 0) {
+                        replaced = true;
+                        break;
+                    }
+                }
+                if (!replaced) {
+                    entries.emplace_back(entry);
+                }
+            }
+            FreeEnvironmentStringsW(raw);
+        }
+
+        for (const auto& [k, v] : overrides) {
+            entries.push_back(utf8_to_wide(k + "=" + v));
+        }
+
+        std::wstring block;
+        for (const std::wstring& e : entries) {
+            block.append(e);
+            block.push_back(L'\0');
+        }
+        block.push_back(L'\0');
+        return block;
+    }
+
+} // namespace
+
+std::expected<void, std::string> run_command(const std::filesystem::path& cwd,
+    const std::vector<std::string>& args, const EnvList& env)
+{
+    if (args.empty()) {
+        return std::unexpected("Cannot run empty command");
+    }
+
+    std::vector<std::string> resolved = args;
+    if (resolved[0] == "npm" || resolved[0] == "npx") {
+        resolved.insert(resolved.begin(), "/C");
+        resolved.insert(resolved.begin(), "cmd.exe");
+    }
+
+    std::wstring cmdline;
+    for (std::size_t i = 0; i < resolved.size(); ++i) {
+        if (i > 0) {
+            cmdline.push_back(L' ');
+        }
+        cmdline.append(quote_win_arg(resolved[i]));
+    }
+
+    std::wstring env_block;
+    void* env_ptr = nullptr;
+    DWORD flags   = 0;
+    if (!env.empty()) {
+        env_block = build_win_env_block(env);
+        env_ptr   = env_block.data();
+        flags |= CREATE_UNICODE_ENVIRONMENT;
+    }
+
+    STARTUPINFOW si { };
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi { };
+
+    const std::wstring cwd_w = cwd.wstring();
+    if (CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, FALSE, flags,
+            env_ptr, cwd_w.c_str(), &si, &pi)
+        == 0) {
+        return std::unexpected("Failed to start command: " + args[0]);
+    }
+
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD exit_code = 1;
+    GetExitCodeProcess(pi.hProcess, &exit_code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+
+    if (exit_code != 0) {
+        return std::unexpected("Command failed: " + args[0]);
+    }
+    return { };
+}
+
+#else
+
+namespace {
+
+    char**& current_environ() noexcept
+    {
+#ifdef __APPLE__
+        return *_NSGetEnviron();
+#else
+        return environ;
+#endif
+    }
+
+} // namespace
+
+std::expected<void, std::string> run_command(const std::filesystem::path& cwd,
+    const std::vector<std::string>& args, const EnvList& env)
+{
+    if (args.empty()) {
+        return std::unexpected("Cannot run empty command");
+    }
+
+    const auto pid = fork();
+    if (pid < 0) {
+        return std::unexpected("Failed to fork process for " + args[0]);
+    }
+
+    if (pid == 0) {
+        if (chdir(cwd.c_str()) != 0) {
+            _exit(127);
+        }
+
+        std::vector<char*> argv;
+        argv.reserve(args.size() + 1);
+        for (const std::string& arg : args) {
+            argv.push_back(const_cast<char*>(arg.c_str()));
+        }
+        argv.push_back(nullptr);
+
+        std::vector<std::string> env_strings;
+        std::vector<char*> envp;
+        if (!env.empty()) {
+            for (char** ep = current_environ(); ep != nullptr && *ep != nullptr;
+                ++ep) {
+                const std::string_view entry(*ep);
+                const std::size_t eq        = entry.find('=');
+                const std::string_view name = eq == std::string_view::npos
+                    ? entry
+                    : entry.substr(0, eq);
+                bool overridden             = false;
+                for (const auto& [k, v] : env) {
+                    if (k == name) {
+                        overridden = true;
+                        break;
+                    }
+                }
+                if (!overridden) {
+                    env_strings.emplace_back(entry);
+                }
+            }
+            for (const auto& [k, v] : env) {
+                env_strings.push_back(k + "=" + v);
+            }
+            envp.reserve(env_strings.size() + 1);
+            for (std::string& entry : env_strings) {
+                envp.push_back(entry.data());
+            }
+            envp.push_back(nullptr);
+            current_environ() = envp.data();
+        }
+
+        execvp(argv[0], argv.data());
+        _exit(127);
+    }
+
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) {
+        return std::unexpected("Failed waiting for command: " + args[0]);
+    }
+    if (status != 0) {
+        return std::unexpected("Command failed: " + args[0]);
+    }
+    return { };
+}
+
+#endif
+
+} // namespace wm

@@ -9,11 +9,8 @@
 #include <cstdlib>
 #include <expected>
 #include <filesystem>
-#include <fstream>
-#include <ios>
 #include <memory>
 #include <mutex>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -169,14 +166,10 @@ std::expected<MarkdownDoc, std::string> load_markdown_doc(
     const std::filesystem::path& abs_path,
     const std::filesystem::path& pages_root)
 {
-    std::ifstream file(abs_path, std::ios::binary);
-    if (!file) {
-        return std::unexpected("Failed to read markdown: " + abs_path.string());
+    auto raw = read_file(abs_path);
+    if (!raw) {
+        return std::unexpected(std::move(raw.error()));
     }
-
-    std::ostringstream buffer;
-    buffer << file.rdbuf();
-    const std::string raw = buffer.str();
 
     std::error_code ec;
     const auto rel_path = std::filesystem::relative(abs_path, pages_root, ec);
@@ -193,7 +186,7 @@ std::expected<MarkdownDoc, std::string> load_markdown_doc(
     auto url_path = rel_path;
     url_path.replace_extension(".html");
 
-    auto [meta, body] = parse_frontmatter(raw);
+    auto [meta, body] = parse_frontmatter(*raw);
 
     MarkdownDoc doc;
     doc.rel_path = rel_path;

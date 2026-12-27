@@ -2,11 +2,26 @@
 
 #include <CLI/CLI.hpp>
 
-#include <unistd.h>
-
 #include <cstdlib>
 #include <print>
 #include <string>
+
+namespace {
+
+void add_build_options(CLI::App* cmd, wm::BuildOptions& options, bool& skip_npm)
+{
+    cmd->add_option("-i,--input", options.input_dir, "Site root directory")
+        ->default_val(".");
+    cmd->add_option("-o,--output", options.output_dir, "Output directory")
+        ->default_val("out");
+    cmd->add_option(
+           "-j,--jobs", options.threads, "Worker thread count (0=auto)")
+        ->default_val(0);
+    cmd->add_flag(
+        "--no-npm", skip_npm, "Skip npm install and npm hook scripts");
+}
+
+} // namespace
 
 int main(int argc, char** argv)
 {
@@ -14,27 +29,11 @@ int main(int argc, char** argv)
     app.require_subcommand(0, 1);
 
     wm::BuildOptions build_options;
-    app.add_option("-i,--input", build_options.input_dir, "Site root directory")
-        ->default_val(".");
-    app.add_option("-o,--output", build_options.output_dir, "Output directory")
-        ->default_val("out");
-    app.add_option(
-           "-j,--jobs", build_options.threads, "Worker thread count (0=auto)")
-        ->default_val(0);
+    bool skip_npm = false;
+    add_build_options(&app, build_options, skip_npm);
 
     auto* build_cmd = app.add_subcommand("build", "Build the static site");
-    build_cmd
-        ->add_option(
-            "-i,--input", build_options.input_dir, "Site root directory")
-        ->default_val(".");
-    build_cmd
-        ->add_option(
-            "-o,--output", build_options.output_dir, "Output directory")
-        ->default_val("out");
-    build_cmd
-        ->add_option(
-            "-j,--jobs", build_options.threads, "Worker thread count (0=auto)")
-        ->default_val(0);
+    add_build_options(build_cmd, build_options, skip_npm);
 
     wm::InitOptions init_options;
     std::string tmpl_name = "blog";
@@ -66,9 +65,7 @@ int main(int argc, char** argv)
         init_options.tmpl
             = tmpl_name == "minimal" ? wm::INIT_MINIMAL : wm::INIT_BLOG;
 
-        const bool is_tty
-            = (isatty(STDIN_FILENO) != 0) && (isatty(STDOUT_FILENO) != 0);
-        if (!non_interactive && is_tty) {
+        if (!non_interactive && wm::is_interactive_tty()) {
             if (!wm::run_init_wizard(init_options)) {
                 std::println("init cancelled.");
                 return EXIT_SUCCESS;
@@ -88,7 +85,8 @@ int main(int argc, char** argv)
         return EXIT_SUCCESS;
     }
 
-    const auto result = wm::build_site(build_options);
+    build_options.run_npm = !skip_npm;
+    const auto result     = wm::build_site(build_options);
     if (!result) {
         std::println(stderr, "error: {}", result.error());
         return EXIT_FAILURE;
@@ -99,9 +97,10 @@ int main(int argc, char** argv)
     }
 
     std::println("built site -> {} ({} static, {} comps, {} pre, {} pages, "
-                 "{} md pages, {} lists, {} post)",
+                 "{} md pages, {} lists, {} post, {} pruned)",
         build_options.output_dir.string(), result->static_files,
         result->components, result->pre_pages, result->regular_pages,
-        result->each_pages, result->list_pages, result->post_pages);
+        result->each_pages, result->list_pages, result->post_pages,
+        result->pruned_files);
     return EXIT_SUCCESS;
 }

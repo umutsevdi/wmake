@@ -7,16 +7,19 @@
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <queue>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace wm {
 
 using ComponentMap = std::unordered_map<std::string, std::string>;
+using EnvList      = std::vector<std::pair<std::string, std::string>>;
 
 struct FrontmatterResult {
     std::unordered_map<std::string, std::string> meta;
@@ -33,18 +36,25 @@ struct MarkdownDoc {
     std::string html;
 };
 
+enum EscapeMode : std::uint8_t {
+    ESCAPE_NONE,
+    ESCAPE_HTML,
+};
+
 struct RenderContext {
     const std::vector<MarkdownDoc>& docs;
     const ComponentMap& components;
     std::filesystem::path current_dir;
     const MarkdownDoc* active_doc      = nullptr;
     std::vector<std::string>* warnings = nullptr;
+    EscapeMode escape_mode             = ESCAPE_HTML;
 };
 
 struct BuildOptions {
     std::filesystem::path input_dir  = ".";
     std::filesystem::path output_dir = "out";
     std::size_t threads              = 0;
+    bool run_npm                     = true;
 };
 
 struct BuildStats {
@@ -55,6 +65,7 @@ struct BuildStats {
     std::size_t each_pages    = 0;
     std::size_t list_pages    = 0;
     std::size_t post_pages    = 0;
+    std::size_t pruned_files  = 0;
     std::vector<std::string> warnings;
 };
 
@@ -163,6 +174,23 @@ constexpr bool glob_match_any(
 
     return false;
 }
+
+[[nodiscard]] std::expected<std::string, std::string> read_file(
+    const std::filesystem::path& path);
+
+[[nodiscard]] std::expected<void, std::string> write_file(
+    const std::filesystem::path& path, std::string_view contents);
+
+[[nodiscard]] std::expected<void, std::string> copy_file_overwrite(
+    const std::filesystem::path& src, const std::filesystem::path& dst);
+
+[[nodiscard]] std::optional<std::string> get_env(std::string_view key);
+
+[[nodiscard]] bool is_interactive_tty() noexcept;
+
+[[nodiscard]] std::expected<void, std::string> run_command(
+    const std::filesystem::path& cwd, const std::vector<std::string>& args,
+    const EnvList& env = { });
 
 [[nodiscard]] FrontmatterResult parse_frontmatter(std::string_view raw);
 

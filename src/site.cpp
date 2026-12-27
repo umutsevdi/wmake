@@ -5,10 +5,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
-#include <fstream>
-#include <ios>
 #include <mutex>
-#include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -30,6 +27,11 @@ namespace {
     constexpr std::string_view PRE_SUFFIX  = "[pre]";
     constexpr std::string_view POST_SUFFIX = "[post]";
 
+    struct StaticCopyJob {
+        std::filesystem::path src;
+        std::filesystem::path out_rel;
+    };
+
     struct PageFile {
         std::filesystem::path abs_path;
         std::filesystem::path rel_path;
@@ -49,81 +51,66 @@ namespace {
         std::filesystem::path rel_dir;
     };
 
+    struct SitePlan {
+        std::vector<StaticCopyJob> static_jobs;
+        std::vector<CompFile> comp_files;
+        std::vector<PageFile> pre_pages;
+        std::vector<PageFile> regular_pages;
+        std::vector<PageFile> each_templates;
+        std::vector<PageFile> list_templates;
+        std::vector<PageFile> post_pages;
+        std::vector<MdFileEntry> md_entries;
+        std::unordered_set<std::string> dirs_with_index;
+        std::unordered_set<std::string> dirs_with_list;
+        std::unordered_map<std::string, std::size_t> each_by_dir;
+        std::unordered_set<std::string> expected_outputs;
+    };
+
+    struct BuildDiagnostics {
+        std::mutex mutex;
+        std::string first_error;
+        std::vector<std::string> warnings;
+
+        void record_error(std::string msg)
+        {
+            std::scoped_lock lock(mutex);
+            if (first_error.empty()) {
+                first_error = std::move(msg);
+            }
+        }
+
+        void record_warnings(const std::filesystem::path& source_rel,
+            std::vector<std::string>& local)
+        {
+            if (local.empty()) {
+                return;
+            }
+            const std::string prefix = source_rel.generic_string() + ": ";
+            std::scoped_lock lock(mutex);
+            for (std::string& w : local) {
+                warnings.push_back(prefix + std::move(w));
+            }
+        }
+    };
+
+    struct PackageInfo {
+        bool has_deps        = false;
+        bool has_pre_script  = false;
+        bool has_post_script = false;
+    };
+
     std::filesystem::path normalize_dir(const std::filesystem::path& p)
     {
         return p.empty() ? std::filesystem::path(".") : p;
     }
 
-    MarkdownDoc make_file_artifact(const std::filesystem::path& rel_path)
+    constexpr EscapeMode escape_mode_for_ext(std::string_view ext) noexcept
     {
-        MarkdownDoc doc;
-        doc.rel_path = rel_path;
-        doc.rel_dir  = normalize_dir(rel_path.parent_path());
-        doc.filename = rel_path.filename().string();
-        doc.slug     = rel_path.stem().string();
-        doc.url      = "/" + rel_path.generic_string();
-        doc.meta.emplace("url", doc.url);
-        doc.meta.emplace("slug", doc.slug);
-        return doc;
-    }
-
-    std::expected<std::string, std::string> read_text_file(
-        const std::filesystem::path& path)
-    {
-        std::ifstream input(path, std::ios::binary);
-        if (!input) {
-            return std::unexpected("Failed to open file: " + path.string());
+        if (ext == ".html" || ext == ".htm" || ext == ".xml" || ext == ".svg"
+            || ext == ".xhtml") {
+            return ESCAPE_HTML;
         }
-        std::ostringstream buffer;
-        buffer << input.rdbuf();
-        return buffer.str();
-    }
-
-    std::expected<void, std::string> write_text_file(
-        const std::filesystem::path& path, std::string_view contents)
-    {
-        std::error_code ec;
-        if (path.has_parent_path()) {
-            std::filesystem::create_directories(path.parent_path(), ec);
-            if (ec) {
-                return std::unexpected("Failed to create directory "
-                    + path.parent_path().string() + ": " + ec.message());
-            }
-        }
-
-        std::ofstream output(path, std::ios::binary | std::ios::trunc);
-        if (!output) {
-            return std::unexpected("Failed to write file: " + path.string());
-        }
-
-        output.write(
-            contents.data(), static_cast<std::streamsize>(contents.size()));
-        if (!output) {
-            return std::unexpected(
-                "Error while writing file: " + path.string());
-        }
-        return { };
-    }
-
-    std::expected<void, std::string> copy_static_file(
-        const std::filesystem::path& src, const std::filesystem::path& dst)
-    {
-        std::error_code ec;
-        if (dst.has_parent_path()) {
-            std::filesystem::create_directories(dst.parent_path(), ec);
-            if (ec) {
-                return std::unexpected("Failed to create directory "
-                    + dst.parent_path().string() + ": " + ec.message());
-            }
-        }
-
-        std::filesystem::copy_file(
-            src, dst, std::filesystem::copy_options::overwrite_existing, ec);
-        if (ec) {
-            return std::unexpected("Failed to copy static file " + src.string()
-                + ": " + ec.message());
-        }
-        return { };
+        return ESCAPE_NONE;
     }
 
     FilePhase detect_phase(
@@ -141,19 +128,592 @@ namespace {
         return PHASE_MAIN;
     }
 
+    MarkdownDoc make_file_artifact(const std::filesystem::path& rel_path)
+    {
+        MarkdownDoc doc;
+        doc.rel_path = rel_path;
+        doc.rel_dir  = normalize_dir(rel_path.parent_path());
+        doc.filename = rel_path.filename().string();
+        doc.slug     = rel_path.stem().string();
+        doc.url      = "/" + rel_path.generic_string();
+        doc.meta.emplace("url", doc.url);
+        doc.meta.emplace("slug", doc.slug);
+        return doc;
+    }
+
+    void skip_json_ws(std::string_view s, std::size_t& i) noexcept
+    {
+        while (i < s.size()
+            && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) {
+            ++i;
+        }
+    }
+
+    std::string parse_json_string(std::string_view s, std::size_t& i)
+    {
+        std::string out;
+        if (i >= s.size() || s[i] != '"') {
+            return out;
+        }
+        ++i;
+        while (i < s.size() && s[i] != '"') {
+            if (s[i] == '\\' && i + 1 < s.size()) {
+                ++i;
+            }
+            out.push_back(s[i++]);
+        }
+        if (i < s.size() && s[i] == '"') {
+            ++i;
+        }
+        return out;
+    }
+
+    void skip_json_value(std::string_view s, std::size_t& i) noexcept
+    {
+        skip_json_ws(s, i);
+        if (i >= s.size()) {
+            return;
+        }
+        if (s[i] == '"') {
+            ++i;
+            while (i < s.size() && s[i] != '"') {
+                if (s[i] == '\\' && i + 1 < s.size()) {
+                    ++i;
+                }
+                ++i;
+            }
+            if (i < s.size()) {
+                ++i;
+            }
+            return;
+        }
+        if (s[i] == '{' || s[i] == '[') {
+            int depth      = 0;
+            bool in_string = false;
+            while (i < s.size()) {
+                const char ch = s[i++];
+                if (in_string) {
+                    if (ch == '\\' && i < s.size()) {
+                        ++i;
+                    } else if (ch == '"') {
+                        in_string = false;
+                    }
+                    continue;
+                }
+                if (ch == '"') {
+                    in_string = true;
+                } else if (ch == '{' || ch == '[') {
+                    ++depth;
+                } else if (ch == '}' || ch == ']') {
+                    --depth;
+                    if (depth == 0) {
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+        while (i < s.size() && s[i] != ',' && s[i] != '}' && s[i] != ']'
+            && s[i] != ' ' && s[i] != '\t' && s[i] != '\n' && s[i] != '\r') {
+            ++i;
+        }
+    }
+
+    PackageInfo inspect_package_json(std::string_view json)
+    {
+        PackageInfo info;
+        std::size_t i = 0;
+        skip_json_ws(json, i);
+        if (i >= json.size() || json[i] != '{') {
+            return info;
+        }
+        ++i;
+
+        while (i < json.size()) {
+            skip_json_ws(json, i);
+            if (i >= json.size() || json[i] == '}') {
+                break;
+            }
+            if (json[i] == ',') {
+                ++i;
+                continue;
+            }
+            if (json[i] != '"') {
+                break;
+            }
+            const std::string section = parse_json_string(json, i);
+            skip_json_ws(json, i);
+            if (i >= json.size() || json[i] != ':') {
+                break;
+            }
+            ++i;
+            skip_json_ws(json, i);
+
+            const bool is_deps
+                = (section == "dependencies" || section == "devDependencies");
+            const bool is_scripts = (section == "scripts");
+
+            if ((is_deps || is_scripts) && i < json.size() && json[i] == '{') {
+                ++i;
+                while (i < json.size()) {
+                    skip_json_ws(json, i);
+                    if (i >= json.size() || json[i] == '}') {
+                        if (i < json.size()) {
+                            ++i;
+                        }
+                        break;
+                    }
+                    if (json[i] == ',') {
+                        ++i;
+                        continue;
+                    }
+                    if (json[i] != '"') {
+                        break;
+                    }
+                    const std::string key = parse_json_string(json, i);
+                    if (is_deps && !key.empty()) {
+                        info.has_deps = true;
+                    }
+                    if (is_scripts) {
+                        if (key == "webmake:pre") {
+                            info.has_pre_script = true;
+                        } else if (key == "webmake:post") {
+                            info.has_post_script = true;
+                        }
+                    }
+                    skip_json_ws(json, i);
+                    if (i < json.size() && json[i] == ':') {
+                        ++i;
+                        skip_json_value(json, i);
+                    }
+                }
+            } else {
+                skip_json_value(json, i);
+            }
+        }
+
+        return info;
+    }
+
+    std::expected<PackageInfo, std::string> run_npm_pre_phase(
+        const BuildOptions& options, const EnvList& hook_env)
+    {
+        PackageInfo info;
+        std::error_code ec;
+        const auto pkg_path = options.input_dir / "package.json";
+        if (!options.run_npm || !std::filesystem::exists(pkg_path, ec)
+            || !std::filesystem::is_regular_file(pkg_path, ec)) {
+            return info;
+        }
+
+        auto pkg_text = read_file(pkg_path);
+        if (!pkg_text) {
+            return std::unexpected(std::move(pkg_text.error()));
+        }
+        info = inspect_package_json(*pkg_text);
+
+        if (info.has_deps
+            && !std::filesystem::exists(
+                options.input_dir / "node_modules", ec)) {
+            if (auto res = run_command(options.input_dir, { "npm", "install" });
+                !res) {
+                return std::unexpected(
+                    "npm install failed: " + std::move(res.error()));
+            }
+        }
+
+        if (info.has_pre_script) {
+            if (auto res = run_command(options.input_dir,
+                    { "npm", "run", "webmake:pre" }, hook_env);
+                !res) {
+                return std::unexpected(
+                    "webmake:pre script failed: " + std::move(res.error()));
+            }
+        }
+
+        return info;
+    }
+
+    std::expected<SitePlan, std::string> discover_site(
+        const std::filesystem::path& input_dir)
+    {
+        SitePlan plan;
+        std::error_code ec;
+        const auto pages_dir  = input_dir / "pages";
+        const auto static_dir = input_dir / "static";
+        const auto comp_dir   = input_dir / "comp";
+
+        if (std::filesystem::exists(static_dir, ec)
+            && std::filesystem::is_directory(static_dir, ec)) {
+            for (const auto& entry :
+                std::filesystem::recursive_directory_iterator(static_dir, ec)) {
+                if (!entry.is_regular_file()) {
+                    continue;
+                }
+                const auto rel
+                    = std::filesystem::relative(entry.path(), static_dir, ec);
+                if (ec) {
+                    return std::unexpected(
+                        "Failed to resolve static file path: "
+                        + entry.path().string());
+                }
+                plan.static_jobs.push_back(StaticCopyJob {
+                    entry.path(), std::filesystem::path("static") / rel });
+            }
+        }
+
+        if (std::filesystem::exists(comp_dir, ec)
+            && std::filesystem::is_directory(comp_dir, ec)) {
+            for (const auto& entry :
+                std::filesystem::recursive_directory_iterator(comp_dir, ec)) {
+                if (!entry.is_regular_file()
+                    || entry.path().extension() != ".html") {
+                    continue;
+                }
+                const auto rel
+                    = std::filesystem::relative(entry.path(), comp_dir, ec);
+                if (ec) {
+                    return std::unexpected("Failed to resolve component path: "
+                        + entry.path().string());
+                }
+                plan.comp_files.push_back(
+                    CompFile { entry.path(), rel.generic_string(), { } });
+            }
+        }
+
+        for (const auto& entry :
+            std::filesystem::recursive_directory_iterator(pages_dir, ec)) {
+            if (!entry.is_regular_file()) {
+                continue;
+            }
+            const auto rel
+                = std::filesystem::relative(entry.path(), pages_dir, ec);
+            if (ec) {
+                return std::unexpected(
+                    "Failed to resolve page path: " + entry.path().string());
+            }
+
+            const auto rel_dir         = normalize_dir(rel.parent_path());
+            const std::string dir_key  = rel_dir.generic_string();
+            const std::string filename = rel.filename().string();
+            const std::string stem     = rel.stem().string();
+            const std::string ext      = rel.extension().string();
+
+            std::string_view stripped_stem;
+            const FilePhase phase = detect_phase(stem, stripped_stem);
+
+            if (phase == PHASE_PRE || phase == PHASE_POST) {
+                if (stripped_stem.empty()) {
+                    return std::unexpected("Phase file has empty output name: "
+                        + rel.generic_string());
+                }
+                const std::string out_name = std::string(stripped_stem) + ext;
+                const auto out_rel         = rel_dir == "."
+                    ? std::filesystem::path(out_name)
+                    : rel_dir / out_name;
+
+                PageFile pf { entry.path(), rel, rel_dir, out_rel, { } };
+                if (phase == PHASE_PRE) {
+                    plan.pre_pages.push_back(std::move(pf));
+                } else {
+                    plan.post_pages.push_back(std::move(pf));
+                }
+                continue;
+            }
+
+            if (ext == ".html") {
+                if (filename == "[each].html") {
+                    plan.each_by_dir.emplace(
+                        dir_key, plan.each_templates.size());
+                    plan.each_templates.push_back(
+                        PageFile { entry.path(), rel, rel_dir, rel, { } });
+                } else if (filename == "[list].html") {
+                    plan.dirs_with_list.insert(dir_key);
+                    const auto out_rel = rel_dir == "."
+                        ? std::filesystem::path("index.html")
+                        : rel_dir / "index.html";
+                    plan.list_templates.push_back(
+                        PageFile { entry.path(), rel, rel_dir, out_rel, { } });
+                } else {
+                    if (filename == "index.html") {
+                        plan.dirs_with_index.insert(dir_key);
+                    }
+                    plan.regular_pages.push_back(
+                        PageFile { entry.path(), rel, rel_dir, rel, { } });
+                }
+            } else if (ext == ".md") {
+                plan.md_entries.push_back(
+                    MdFileEntry { entry.path(), rel_dir });
+            }
+        }
+
+        return plan;
+    }
+
+    std::expected<void, std::string> validate_plan(SitePlan& plan)
+    {
+        for (const std::string& dir_key : plan.dirs_with_list) {
+            if (plan.dirs_with_index.contains(dir_key)) {
+                return std::unexpected(
+                    "Directory contains both index.html and [list].html: "
+                    + dir_key);
+            }
+        }
+
+        for (const MdFileEntry& md : plan.md_entries) {
+            const std::string dir_key = md.rel_dir.generic_string();
+            if (!plan.each_by_dir.contains(dir_key)) {
+                return std::unexpected(
+                    "Markdown file has no [each].html in directory '" + dir_key
+                    + "': " + md.abs_path.string());
+            }
+        }
+
+        auto register_output = [&](const std::filesystem::path& out_rel)
+            -> std::expected<void, std::string> {
+            const std::string key = out_rel.generic_string();
+            if (!plan.expected_outputs.insert(key).second) {
+                return std::unexpected("Duplicate output path: " + key);
+            }
+            return { };
+        };
+
+        for (const PageFile& p : plan.pre_pages) {
+            if (auto res = register_output(p.out_rel); !res) {
+                return res;
+            }
+        }
+        for (const PageFile& p : plan.regular_pages) {
+            if (auto res = register_output(p.out_rel); !res) {
+                return res;
+            }
+        }
+        for (const PageFile& p : plan.list_templates) {
+            if (auto res = register_output(p.out_rel); !res) {
+                return res;
+            }
+        }
+        for (const PageFile& p : plan.post_pages) {
+            if (auto res = register_output(p.out_rel); !res) {
+                return res;
+            }
+        }
+        for (const StaticCopyJob& s : plan.static_jobs) {
+            plan.expected_outputs.insert(s.out_rel.generic_string());
+        }
+
+        return { };
+    }
+
+    void enqueue_load_pages(
+        ThreadPool& pool, std::vector<PageFile>& pages, BuildDiagnostics& diag)
+    {
+        for (PageFile& page : pages) {
+            pool.enqueue([&page, &diag] {
+                auto content = read_file(page.abs_path);
+                if (!content) {
+                    diag.record_error(std::move(content.error()));
+                    return;
+                }
+                page.contents = std::move(*content);
+            });
+        }
+    }
+
+    void render_page_batch(ThreadPool& pool, const std::vector<PageFile>& pages,
+        const std::vector<MarkdownDoc>& docs, const ComponentMap& components,
+        const std::filesystem::path& output_dir, BuildDiagnostics& diag)
+    {
+        for (const PageFile& page : pages) {
+            const auto dst = output_dir / page.out_rel;
+            const EscapeMode mode
+                = escape_mode_for_ext(page.out_rel.extension().string());
+            pool.enqueue([&page, &docs, &components, dst, mode, &diag] {
+                std::vector<std::string> local_warnings;
+                const RenderContext ctx { docs, components, page.rel_dir,
+                    nullptr, &local_warnings, mode };
+                auto rendered = render_html_template(page.contents, ctx);
+                diag.record_warnings(page.rel_path, local_warnings);
+                if (!rendered) {
+                    diag.record_error(page.rel_path.generic_string() + ": "
+                        + std::move(rendered.error()));
+                    return;
+                }
+                if (auto res = write_file(dst, *rendered); !res) {
+                    diag.record_error(std::move(res.error()));
+                }
+            });
+        }
+    }
+
+    void render_each_pages(ThreadPool& pool, const SitePlan& plan,
+        const std::vector<MarkdownDoc>& docs, const ComponentMap& components,
+        const std::filesystem::path& output_dir, BuildDiagnostics& diag)
+    {
+        for (const MarkdownDoc& doc : docs) {
+            const std::size_t tmpl_idx
+                = plan.each_by_dir.at(doc.rel_dir.generic_string());
+            const PageFile& tmpl = plan.each_templates[tmpl_idx];
+
+            auto out_rel = doc.rel_path;
+            out_rel.replace_extension(".html");
+            const auto dst = output_dir / out_rel;
+
+            pool.enqueue([&tmpl, &doc, &docs, &components, dst, &diag] {
+                std::vector<std::string> local_warnings;
+                const RenderContext ctx { docs, components, doc.rel_dir, &doc,
+                    &local_warnings, ESCAPE_HTML };
+                auto rendered = render_html_template(tmpl.contents, ctx);
+                diag.record_warnings(doc.rel_path, local_warnings);
+                if (!rendered) {
+                    diag.record_error(doc.rel_path.generic_string() + ": "
+                        + std::move(rendered.error()));
+                    return;
+                }
+                if (auto res = write_file(dst, *rendered); !res) {
+                    diag.record_error(std::move(res.error()));
+                }
+            });
+        }
+    }
+
+    std::vector<MarkdownDoc> build_pre_sources(
+        const SitePlan& plan, const std::vector<MarkdownDoc>& docs)
+    {
+        std::vector<MarkdownDoc> sources;
+        sources.reserve(docs.size() + plan.regular_pages.size());
+        for (const MarkdownDoc& doc : docs) {
+            sources.push_back(doc);
+        }
+        for (const PageFile& page : plan.regular_pages) {
+            sources.push_back(make_file_artifact(page.rel_path));
+        }
+        std::ranges::sort(
+            sources, [](const MarkdownDoc& a, const MarkdownDoc& b) {
+                return a.rel_path.generic_string()
+                    < b.rel_path.generic_string();
+            });
+        return sources;
+    }
+
+    std::vector<MarkdownDoc> build_post_artifacts(
+        const SitePlan& plan, const std::vector<MarkdownDoc>& docs)
+    {
+        std::vector<MarkdownDoc> artifacts;
+        artifacts.reserve(docs.size() + plan.regular_pages.size()
+            + plan.list_templates.size() + plan.pre_pages.size()
+            + plan.static_jobs.size());
+
+        for (const MarkdownDoc& doc : docs) {
+            MarkdownDoc out_doc = doc;
+            out_doc.rel_path.replace_extension(".html");
+            out_doc.filename = out_doc.rel_path.filename().string();
+            artifacts.push_back(std::move(out_doc));
+        }
+        for (const PageFile& page : plan.regular_pages) {
+            artifacts.push_back(make_file_artifact(page.out_rel));
+        }
+        for (const PageFile& page : plan.list_templates) {
+            artifacts.push_back(make_file_artifact(page.out_rel));
+        }
+        for (const PageFile& page : plan.pre_pages) {
+            artifacts.push_back(make_file_artifact(page.out_rel));
+        }
+        for (const StaticCopyJob& job : plan.static_jobs) {
+            artifacts.push_back(make_file_artifact(job.out_rel));
+        }
+
+        std::ranges::sort(
+            artifacts, [](const MarkdownDoc& a, const MarkdownDoc& b) {
+                return a.rel_path.generic_string()
+                    < b.rel_path.generic_string();
+            });
+        return artifacts;
+    }
+
+    std::expected<std::size_t, std::string> prune_stale_outputs(
+        const std::filesystem::path& output_dir,
+        const std::unordered_set<std::string>& expected_outputs)
+    {
+        std::error_code ec;
+        std::vector<std::filesystem::path> stale_files;
+        std::vector<std::filesystem::path> dirs;
+
+        for (const auto& entry :
+            std::filesystem::recursive_directory_iterator(output_dir, ec)) {
+            if (ec) {
+                return std::unexpected(
+                    "Failed scanning output directory for cleanup: "
+                    + ec.message());
+            }
+            if (entry.is_directory()) {
+                dirs.push_back(entry.path());
+                continue;
+            }
+            if (!entry.is_regular_file()) {
+                continue;
+            }
+            const auto rel
+                = std::filesystem::relative(entry.path(), output_dir, ec);
+            if (!ec && !expected_outputs.contains(rel.generic_string())) {
+                stale_files.push_back(entry.path());
+            }
+        }
+
+        std::size_t pruned = 0;
+        for (const auto& file : stale_files) {
+            std::filesystem::remove(file, ec);
+            if (ec) {
+                return std::unexpected("Failed to remove stale file "
+                    + file.string() + ": " + ec.message());
+            }
+            ++pruned;
+        }
+
+        std::ranges::sort(dirs,
+            [](const std::filesystem::path& a, const std::filesystem::path& b) {
+                return a.native().size() > b.native().size();
+            });
+
+        for (const auto& dir : dirs) {
+            if (std::filesystem::is_empty(dir, ec) && !ec) {
+                std::filesystem::remove(dir, ec);
+            }
+        }
+
+        return pruned;
+    }
+
 } // namespace
 
 std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
 {
     std::error_code ec;
-    const auto pages_dir  = options.input_dir / "pages";
-    const auto static_dir = options.input_dir / "static";
-    const auto comp_dir   = options.input_dir / "comp";
+    const auto pages_dir = options.input_dir / "pages";
 
     if (!std::filesystem::exists(pages_dir, ec)
         || !std::filesystem::is_directory(pages_dir, ec)) {
         return std::unexpected(
             "Missing pages directory: " + pages_dir.string());
+    }
+
+    const auto canonical_in
+        = std::filesystem::weakly_canonical(options.input_dir, ec);
+    const auto canonical_out
+        = std::filesystem::weakly_canonical(options.output_dir, ec);
+    if (!ec && canonical_in == canonical_out) {
+        return std::unexpected(
+            "Output directory cannot be the same as input directory");
+    }
+
+    const EnvList hook_env = {
+        { "WEBMAKE_INPUT", canonical_in.string() },
+        { "WEBMAKE_OUT", canonical_out.string() },
+    };
+
+    auto pkg_info = run_npm_pre_phase(options, hook_env);
+    if (!pkg_info) {
+        return std::unexpected(std::move(pkg_info.error()));
     }
 
     std::filesystem::create_directories(options.output_dir, ec);
@@ -162,239 +722,52 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
             "Failed to create output directory: " + ec.message());
     }
 
+    auto plan_res = discover_site(options.input_dir);
+    if (!plan_res) {
+        return std::unexpected(std::move(plan_res.error()));
+    }
+    SitePlan plan = std::move(*plan_res);
+
+    if (auto valid = validate_plan(plan); !valid) {
+        return std::unexpected(std::move(valid.error()));
+    }
+
     ThreadPool pool(options.threads);
-    std::mutex error_mutex;
-    std::string first_error;
+    BuildDiagnostics diag;
 
-    auto record_error = [&](std::string msg) {
-        std::scoped_lock lock(error_mutex);
-        if (first_error.empty()) {
-            first_error = std::move(msg);
-        }
-    };
-
-    BuildStats stats;
-
-    auto record_warnings = [&](const std::filesystem::path& source_rel,
-                               std::vector<std::string>& local_warnings) {
-        if (local_warnings.empty()) {
-            return;
-        }
-        const std::string prefix = source_rel.generic_string() + ": ";
-        std::scoped_lock lock(error_mutex);
-        for (std::string& w : local_warnings) {
-            stats.warnings.push_back(prefix + std::move(w));
-        }
-    };
-
-    std::vector<std::filesystem::path> static_out_rels;
-
-    if (std::filesystem::exists(static_dir, ec)
-        && std::filesystem::is_directory(static_dir, ec)) {
-        for (const auto& entry :
-            std::filesystem::recursive_directory_iterator(static_dir, ec)) {
-            if (!entry.is_regular_file()) {
-                continue;
+    for (const StaticCopyJob& job : plan.static_jobs) {
+        const auto dst = options.output_dir / job.out_rel;
+        pool.enqueue([src = job.src, dst, &diag] {
+            if (auto res = copy_file_overwrite(src, dst); !res) {
+                diag.record_error(std::move(res.error()));
             }
-            const auto rel
-                = std::filesystem::relative(entry.path(), static_dir, ec);
-            if (ec) {
-                return std::unexpected("Failed to resolve static file path: "
-                    + entry.path().string());
-            }
-            const auto out_rel = std::filesystem::path("static") / rel;
-            const auto dst     = options.output_dir / out_rel;
-            const auto& src    = entry.path();
-            static_out_rels.push_back(out_rel);
-            ++stats.static_files;
-            pool.enqueue([src, dst, &record_error] {
-                if (auto res = copy_static_file(src, dst); !res) {
-                    record_error(std::move(res.error()));
-                }
-            });
-        }
+        });
     }
 
-    std::vector<CompFile> comp_files;
-    if (std::filesystem::exists(comp_dir, ec)
-        && std::filesystem::is_directory(comp_dir, ec)) {
-        for (const auto& entry :
-            std::filesystem::recursive_directory_iterator(comp_dir, ec)) {
-            if (!entry.is_regular_file()
-                || entry.path().extension() != ".html") {
-                continue;
-            }
-            const auto rel
-                = std::filesystem::relative(entry.path(), comp_dir, ec);
-            if (ec) {
-                return std::unexpected("Failed to resolve component path: "
-                    + entry.path().string());
-            }
-            comp_files.push_back(
-                CompFile { entry.path(), rel.generic_string(), { } });
-        }
-    }
-
-    std::vector<PageFile> pre_pages;
-    std::vector<PageFile> regular_pages;
-    std::vector<PageFile> each_templates;
-    std::vector<PageFile> list_templates;
-    std::vector<PageFile> post_pages;
-    std::vector<MdFileEntry> md_entries;
-
-    std::unordered_set<std::string> dirs_with_index;
-    std::unordered_map<std::string, std::size_t> each_by_dir;
-    std::unordered_set<std::string> dirs_with_list;
-
-    for (const auto& entry :
-        std::filesystem::recursive_directory_iterator(pages_dir, ec)) {
-        if (!entry.is_regular_file()) {
-            continue;
-        }
-
-        const auto rel = std::filesystem::relative(entry.path(), pages_dir, ec);
-        if (ec) {
-            return std::unexpected(
-                "Failed to resolve page path: " + entry.path().string());
-        }
-
-        const auto rel_dir         = normalize_dir(rel.parent_path());
-        const std::string dir_key  = rel_dir.generic_string();
-        const std::string filename = rel.filename().string();
-        const std::string stem     = rel.stem().string();
-        const std::string ext      = rel.extension().string();
-
-        std::string_view stripped_stem;
-        const FilePhase phase = detect_phase(stem, stripped_stem);
-
-        if (phase == PHASE_PRE || phase == PHASE_POST) {
-            if (stripped_stem.empty()) {
-                return std::unexpected("Phase file has empty output name: "
-                    + rel.generic_string());
-            }
-            const std::string out_name = std::string(stripped_stem) + ext;
-            const auto out_rel         = rel_dir == "."
-                ? std::filesystem::path(out_name)
-                : rel_dir / out_name;
-
-            PageFile pf { entry.path(), rel, rel_dir, out_rel, { } };
-            if (phase == PHASE_PRE) {
-                pre_pages.push_back(std::move(pf));
-            } else {
-                post_pages.push_back(std::move(pf));
-            }
-            continue;
-        }
-
-        if (ext == ".html") {
-            if (filename == "[each].html") {
-                each_by_dir.emplace(dir_key, each_templates.size());
-                each_templates.push_back(
-                    PageFile { entry.path(), rel, rel_dir, rel, { } });
-            } else if (filename == "[list].html") {
-                dirs_with_list.insert(dir_key);
-                const auto out_rel = rel_dir == "."
-                    ? std::filesystem::path("index.html")
-                    : rel_dir / "index.html";
-                list_templates.push_back(
-                    PageFile { entry.path(), rel, rel_dir, out_rel, { } });
-            } else {
-                if (filename == "index.html") {
-                    dirs_with_index.insert(dir_key);
-                }
-                regular_pages.push_back(
-                    PageFile { entry.path(), rel, rel_dir, rel, { } });
-            }
-        } else if (ext == ".md") {
-            md_entries.push_back(MdFileEntry { entry.path(), rel_dir });
-        }
-    }
-
-    for (const std::string& dir_key : dirs_with_list) {
-        if (dirs_with_index.contains(dir_key)) {
-            return std::unexpected(
-                "Directory contains both index.html and [list].html: "
-                + dir_key);
-        }
-    }
-
-    for (const MdFileEntry& md : md_entries) {
-        const std::string dir_key = md.rel_dir.generic_string();
-        if (!each_by_dir.contains(dir_key)) {
-            return std::unexpected(
-                "Markdown file has no [each].html in directory '" + dir_key
-                + "': " + md.abs_path.string());
-        }
-    }
-
-    std::unordered_set<std::string> seen_outputs;
-    auto register_output = [&](const std::filesystem::path& out_rel)
-        -> std::expected<void, std::string> {
-        const std::string key = out_rel.generic_string();
-        if (!seen_outputs.insert(key).second) {
-            return std::unexpected("Duplicate output path: " + key);
-        }
-        return { };
-    };
-
-    for (const PageFile& p : pre_pages) {
-        if (auto res = register_output(p.out_rel); !res) {
-            return std::unexpected(std::move(res.error()));
-        }
-    }
-    for (const PageFile& p : regular_pages) {
-        if (auto res = register_output(p.out_rel); !res) {
-            return std::unexpected(std::move(res.error()));
-        }
-    }
-    for (const PageFile& p : list_templates) {
-        if (auto res = register_output(p.out_rel); !res) {
-            return std::unexpected(std::move(res.error()));
-        }
-    }
-    for (const PageFile& p : post_pages) {
-        if (auto res = register_output(p.out_rel); !res) {
-            return std::unexpected(std::move(res.error()));
-        }
-    }
-
-    std::vector<MarkdownDoc> docs(md_entries.size());
-
-    auto enqueue_load_pages = [&](std::vector<PageFile>& pages) {
-        for (PageFile& page : pages) {
-            pool.enqueue([&page, &record_error] {
-                auto content = read_text_file(page.abs_path);
-                if (!content) {
-                    record_error(std::move(content.error()));
-                    return;
-                }
-                page.contents = std::move(*content);
-            });
-        }
-    };
-
-    for (CompFile& comp : comp_files) {
-        pool.enqueue([&comp, &record_error] {
-            auto content = read_text_file(comp.abs_path);
+    for (CompFile& comp : plan.comp_files) {
+        pool.enqueue([&comp, &diag] {
+            auto content = read_file(comp.abs_path);
             if (!content) {
-                record_error(std::move(content.error()));
+                diag.record_error(std::move(content.error()));
                 return;
             }
             comp.contents = std::move(*content);
         });
     }
 
-    enqueue_load_pages(pre_pages);
-    enqueue_load_pages(regular_pages);
-    enqueue_load_pages(each_templates);
-    enqueue_load_pages(list_templates);
-    enqueue_load_pages(post_pages);
+    enqueue_load_pages(pool, plan.pre_pages, diag);
+    enqueue_load_pages(pool, plan.regular_pages, diag);
+    enqueue_load_pages(pool, plan.each_templates, diag);
+    enqueue_load_pages(pool, plan.list_templates, diag);
+    enqueue_load_pages(pool, plan.post_pages, diag);
 
-    for (std::size_t i = 0; i < md_entries.size(); ++i) {
-        pool.enqueue([i, &md_entries, &docs, &pages_dir, &record_error] {
-            auto doc = load_markdown_doc(md_entries[i].abs_path, pages_dir);
+    std::vector<MarkdownDoc> docs(plan.md_entries.size());
+    for (std::size_t i = 0; i < plan.md_entries.size(); ++i) {
+        pool.enqueue([i, &plan, &docs, &pages_dir, &diag] {
+            auto doc
+                = load_markdown_doc(plan.md_entries[i].abs_path, pages_dir);
             if (!doc) {
-                record_error(std::move(doc.error()));
+                diag.record_error(std::move(doc.error()));
                 return;
             }
             docs[i] = std::move(*doc);
@@ -402,21 +775,22 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
     }
 
     pool.wait();
-    if (!first_error.empty()) {
-        return std::unexpected(std::move(first_error));
+    if (!diag.first_error.empty()) {
+        return std::unexpected(std::move(diag.first_error));
     }
 
     for (const MarkdownDoc& doc : docs) {
         auto out_rel = doc.rel_path;
         out_rel.replace_extension(".html");
-        if (auto res = register_output(out_rel); !res) {
-            return std::unexpected(std::move(res.error()));
+        const std::string key = out_rel.generic_string();
+        if (!plan.expected_outputs.insert(key).second) {
+            return std::unexpected("Duplicate output path: " + key);
         }
     }
 
     ComponentMap components;
-    components.reserve(comp_files.size());
-    for (CompFile& comp : comp_files) {
+    components.reserve(plan.comp_files.size());
+    for (CompFile& comp : plan.comp_files) {
         components.emplace(std::move(comp.key), std::move(comp.contents));
     }
 
@@ -424,184 +798,61 @@ std::expected<BuildStats, std::string> build_site(const BuildOptions& options)
         return a.rel_path.generic_string() < b.rel_path.generic_string();
     });
 
-    stats.components    = components.size();
-    stats.pre_pages     = pre_pages.size();
-    stats.regular_pages = regular_pages.size();
-    stats.each_pages    = docs.size();
-    stats.list_pages    = list_templates.size();
-    stats.post_pages    = post_pages.size();
-
-    if (!pre_pages.empty()) {
-        std::vector<MarkdownDoc> pre_sources;
-        pre_sources.reserve(docs.size() + regular_pages.size());
-        for (const MarkdownDoc& doc : docs) {
-            pre_sources.push_back(doc);
-        }
-        for (const PageFile& page : regular_pages) {
-            pre_sources.push_back(make_file_artifact(page.rel_path));
-        }
-        std::ranges::sort(
-            pre_sources, [](const MarkdownDoc& a, const MarkdownDoc& b) {
-                return a.rel_path.generic_string()
-                    < b.rel_path.generic_string();
-            });
-
-        for (const PageFile& page : pre_pages) {
-            const auto dst = options.output_dir / page.out_rel;
-            pool.enqueue([&page, &pre_sources, &components, dst, &record_error,
-                             &record_warnings] {
-                std::vector<std::string> local_warnings;
-                const RenderContext ctx { pre_sources, components, page.rel_dir,
-                    nullptr, &local_warnings };
-                auto rendered = render_html_template(page.contents, ctx);
-                record_warnings(page.rel_path, local_warnings);
-                if (!rendered) {
-                    record_error(page.rel_path.generic_string() + ": "
-                        + std::move(rendered.error()));
-                    return;
-                }
-                if (auto res = write_text_file(dst, *rendered); !res) {
-                    record_error(std::move(res.error()));
-                }
-            });
-        }
-
+    if (!plan.pre_pages.empty()) {
+        const auto pre_sources = build_pre_sources(plan, docs);
+        render_page_batch(pool, plan.pre_pages, pre_sources, components,
+            options.output_dir, diag);
         pool.wait();
-        if (!first_error.empty()) {
-            return std::unexpected(std::move(first_error));
+        if (!diag.first_error.empty()) {
+            return std::unexpected(std::move(diag.first_error));
         }
     }
 
-    for (const PageFile& page : regular_pages) {
-        const auto dst = options.output_dir / page.out_rel;
-        pool.enqueue(
-            [&page, &docs, &components, dst, &record_error, &record_warnings] {
-                std::vector<std::string> local_warnings;
-                const RenderContext ctx { docs, components, page.rel_dir,
-                    nullptr, &local_warnings };
-                auto rendered = render_html_template(page.contents, ctx);
-                record_warnings(page.rel_path, local_warnings);
-                if (!rendered) {
-                    record_error(page.rel_path.generic_string() + ": "
-                        + std::move(rendered.error()));
-                    return;
-                }
-                if (auto res = write_text_file(dst, *rendered); !res) {
-                    record_error(std::move(res.error()));
-                }
-            });
-    }
-
-    for (const MarkdownDoc& doc : docs) {
-        const std::size_t tmpl_idx
-            = each_by_dir.at(doc.rel_dir.generic_string());
-        const PageFile& tmpl = each_templates[tmpl_idx];
-
-        auto out_rel = doc.rel_path;
-        out_rel.replace_extension(".html");
-        const auto dst = options.output_dir / out_rel;
-
-        pool.enqueue([&tmpl, &doc, &docs, &components, dst, &record_error,
-                         &record_warnings] {
-            std::vector<std::string> local_warnings;
-            const RenderContext ctx { docs, components, doc.rel_dir, &doc,
-                &local_warnings };
-            auto rendered = render_html_template(tmpl.contents, ctx);
-            record_warnings(doc.rel_path, local_warnings);
-            if (!rendered) {
-                record_error(doc.rel_path.generic_string() + ": "
-                    + std::move(rendered.error()));
-                return;
-            }
-            if (auto res = write_text_file(dst, *rendered); !res) {
-                record_error(std::move(res.error()));
-            }
-        });
-    }
-
-    for (const PageFile& page : list_templates) {
-        const auto dst = options.output_dir / page.out_rel;
-
-        pool.enqueue(
-            [&page, &docs, &components, dst, &record_error, &record_warnings] {
-                std::vector<std::string> local_warnings;
-                const RenderContext ctx { docs, components, page.rel_dir,
-                    nullptr, &local_warnings };
-                auto rendered = render_html_template(page.contents, ctx);
-                record_warnings(page.rel_path, local_warnings);
-                if (!rendered) {
-                    record_error(page.rel_path.generic_string() + ": "
-                        + std::move(rendered.error()));
-                    return;
-                }
-                if (auto res = write_text_file(dst, *rendered); !res) {
-                    record_error(std::move(res.error()));
-                }
-            });
-    }
-
+    render_page_batch(
+        pool, plan.regular_pages, docs, components, options.output_dir, diag);
+    render_each_pages(pool, plan, docs, components, options.output_dir, diag);
+    render_page_batch(
+        pool, plan.list_templates, docs, components, options.output_dir, diag);
     pool.wait();
-    if (!first_error.empty()) {
-        return std::unexpected(std::move(first_error));
+    if (!diag.first_error.empty()) {
+        return std::unexpected(std::move(diag.first_error));
     }
 
-    if (!post_pages.empty()) {
-        std::vector<MarkdownDoc> post_artifacts;
-        post_artifacts.reserve(docs.size() + regular_pages.size()
-            + list_templates.size() + pre_pages.size()
-            + static_out_rels.size());
-
-        for (const MarkdownDoc& doc : docs) {
-            MarkdownDoc out_doc = doc;
-            out_doc.rel_path.replace_extension(".html");
-            out_doc.filename = out_doc.rel_path.filename().string();
-            post_artifacts.push_back(std::move(out_doc));
-        }
-        for (const PageFile& page : regular_pages) {
-            post_artifacts.push_back(make_file_artifact(page.out_rel));
-        }
-        for (const PageFile& page : list_templates) {
-            post_artifacts.push_back(make_file_artifact(page.out_rel));
-        }
-        for (const PageFile& page : pre_pages) {
-            post_artifacts.push_back(make_file_artifact(page.out_rel));
-        }
-        for (const auto& rel : static_out_rels) {
-            post_artifacts.push_back(make_file_artifact(rel));
-        }
-
-        std::ranges::sort(
-            post_artifacts, [](const MarkdownDoc& a, const MarkdownDoc& b) {
-                return a.rel_path.generic_string()
-                    < b.rel_path.generic_string();
-            });
-
-        for (const PageFile& page : post_pages) {
-            const auto dst = options.output_dir / page.out_rel;
-            pool.enqueue([&page, &post_artifacts, &components, dst,
-                             &record_error, &record_warnings] {
-                std::vector<std::string> local_warnings;
-                const RenderContext ctx { post_artifacts, components,
-                    page.rel_dir, nullptr, &local_warnings };
-                auto rendered = render_html_template(page.contents, ctx);
-                record_warnings(page.rel_path, local_warnings);
-                if (!rendered) {
-                    record_error(page.rel_path.generic_string() + ": "
-                        + std::move(rendered.error()));
-                    return;
-                }
-                if (auto res = write_text_file(dst, *rendered); !res) {
-                    record_error(std::move(res.error()));
-                }
-            });
-        }
-
+    if (!plan.post_pages.empty()) {
+        const auto post_artifacts = build_post_artifacts(plan, docs);
+        render_page_batch(pool, plan.post_pages, post_artifacts, components,
+            options.output_dir, diag);
         pool.wait();
-        if (!first_error.empty()) {
-            return std::unexpected(std::move(first_error));
+        if (!diag.first_error.empty()) {
+            return std::unexpected(std::move(diag.first_error));
         }
     }
 
+    auto pruned
+        = prune_stale_outputs(options.output_dir, plan.expected_outputs);
+    if (!pruned) {
+        return std::unexpected(std::move(pruned.error()));
+    }
+
+    if (options.run_npm && pkg_info->has_post_script) {
+        if (auto res = run_command(
+                options.input_dir, { "npm", "run", "webmake:post" }, hook_env);
+            !res) {
+            return std::unexpected(
+                "webmake:post script failed: " + std::move(res.error()));
+        }
+    }
+
+    BuildStats stats;
+    stats.static_files  = plan.static_jobs.size();
+    stats.components    = components.size();
+    stats.pre_pages     = plan.pre_pages.size();
+    stats.regular_pages = plan.regular_pages.size();
+    stats.each_pages    = docs.size();
+    stats.list_pages    = plan.list_templates.size();
+    stats.post_pages    = plan.post_pages.size();
+    stats.pruned_files  = *pruned;
+    stats.warnings      = std::move(diag.warnings);
     std::ranges::sort(stats.warnings);
     return stats;
 }
