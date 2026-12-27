@@ -25,9 +25,10 @@ int main(int argc, char** argv)
         return EXIT_FAILURE;
     }
 
-    std::println("built site -> {} ({} static, {} comps, {} pages, {} md "
-                 "pages, {} lists)",
+    std::println("built site -> {} ({} static, {} comps, {} pre, {} pages, "
+                 "{} md pages, {} lists, {} post)",
         options.output_dir.string(), result->static_files, result->components,
-        result->regular_pages, result->each_pages, result->list_pages);
+        result->pre_pages, result->regular_pages, result->each_pages,
+        result->list_pages, result->post_pages);
     return EXIT_SUCCESS;
 }

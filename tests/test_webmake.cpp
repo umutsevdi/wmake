@@ -229,3 +229,98 @@ TEST_CASE("build_site integrates static, comp, pages, [each], and [list]")
 
     std::filesystem::remove_all(root);
 }
+
+TEST_CASE("build_site handles [pre] and [post] phase files")
+{
+    const auto root
+        = std::filesystem::temp_directory_path() / "webmake_test_pre_post";
+    std::filesystem::remove_all(root);
+
+    const auto site = root / "site";
+    const auto out  = root / "out";
+
+    write_file(site / "static/app.css", "body{}");
+    write_file(site / "pages/index.html", "<h1>Home</h1>");
+    write_file(site / "pages/blog/[each].html", "<webmake-md />");
+    write_file(site / "pages/blog/[list].html", "<h1>Blog</h1>");
+    write_file(site / "pages/blog/post.md",
+        "---\ntitle: My Post\ndesc: Post Summary\ndate: 2026-12-27\n---\nHi\n");
+
+    write_file(site / "pages/sources[pre].txt",
+        "<webmake-iter src=\".\" depth=\"0\" accept=\"*\">"
+        "<webmake-md-meta key=\"url\" />\n"
+        "</webmake-iter>");
+
+    write_file(site / "pages/sitemap[post].xml",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<urlset>\n"
+        "<webmake-iter src=\".\" depth=\"0\" accept=\"*.html\">"
+        "  <url><loc>https://example.com<webmake-md-meta key=\"url\" "
+        "/></loc></url>\n"
+        "</webmake-iter>"
+        "</urlset>\n");
+
+    write_file(site / "pages/blog/rss[post].xml",
+        "<rss><channel>\n"
+        "<webmake-iter src=\".\" depth=\"1\" accept=\"*.html\" "
+        "ignore=\"index.html\">"
+        "  <item><title><webmake-md-meta key=\"title\" /></title>"
+        "<link>https://example.com<webmake-md-meta key=\"url\" /></link>"
+        "<description><webmake-md-meta key=\"desc\" /></description></item>\n"
+        "</webmake-iter>"
+        "</channel></rss>\n");
+
+    wm::BuildOptions opts;
+    opts.input_dir  = site;
+    opts.output_dir = out;
+
+    const auto stats = wm::build_site(opts);
+    REQUIRE(stats.has_value());
+    CHECK(stats->pre_pages == 1);
+    CHECK(stats->post_pages == 2);
+
+    const std::string pre_txt = read_all(out / "sources.txt");
+    CHECK(pre_txt.find("/index.html") != std::string::npos);
+    CHECK(pre_txt.find("/blog/post.html") != std::string::npos);
+    CHECK(pre_txt.find("/static/app.css") == std::string::npos);
+
+    const std::string sitemap = read_all(out / "sitemap.xml");
+    CHECK(sitemap.find("https://example.com/index.html") != std::string::npos);
+    CHECK(sitemap.find("https://example.com/blog/index.html")
+        != std::string::npos);
+    CHECK(sitemap.find("https://example.com/blog/post.html")
+        != std::string::npos);
+    CHECK(sitemap.find("sitemap.xml") == std::string::npos);
+
+    const std::string rss = read_all(out / "blog/rss.xml");
+    CHECK(rss.find("<title>My Post</title>") != std::string::npos);
+    CHECK(rss.find("<link>https://example.com/blog/post.html</link>")
+        != std::string::npos);
+    CHECK(rss.find("<description>Post Summary</description>")
+        != std::string::npos);
+    CHECK(rss.find("index.html") == std::string::npos);
+
+    std::filesystem::remove_all(root);
+}
+
+TEST_CASE("build_site rejects duplicate output paths across phases")
+{
+    const auto root
+        = std::filesystem::temp_directory_path() / "webmake_test_dup_out";
+    std::filesystem::remove_all(root);
+
+    const auto site = root / "site";
+    const auto out  = root / "out";
+
+    write_file(site / "pages/index.html", "<h1>Regular</h1>");
+    write_file(site / "pages/index[post].html", "<h1>Post</h1>");
+
+    wm::BuildOptions opts;
+    opts.input_dir  = site;
+    opts.output_dir = out;
+
+    const auto stats = wm::build_site(opts);
+    CHECK_FALSE(stats.has_value());
+
+    std::filesystem::remove_all(root);
+}

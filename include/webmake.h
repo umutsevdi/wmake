@@ -48,9 +48,11 @@ struct BuildOptions {
 struct BuildStats {
     std::size_t static_files  = 0;
     std::size_t components    = 0;
+    std::size_t pre_pages     = 0;
     std::size_t regular_pages = 0;
     std::size_t each_pages    = 0;
     std::size_t list_pages    = 0;
+    std::size_t post_pages    = 0;
 };
 
 class ThreadPool {
