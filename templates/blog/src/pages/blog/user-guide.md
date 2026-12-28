@@ -5,9 +5,7 @@ date: 2026-01-02
 tags: guide, docs
 ---
 
-`wmake` compiles plain HTML, reusable HTML components, and GitHub Flavored Markdown into static files under `out/`. There is no config file or client-side framework; folder structure defines your routes, and `<wm-*>` tags handle layouts, loops, metadata, and conditionals.
-
----
+`wmake` compiles plain HTML, reusable HTML components, and GitHub Flavored Markdown into static files under `out/`. Routes come from the folder structure under `src/pages/`, and `<wm-*>` tags handle layouts, loops, metadata, and conditionals.
 
 ## Project Structure
 
@@ -34,11 +32,9 @@ my-site/
             └── hello-world.md  #   -> /blog/hello-world/
 ```
 
-The three directories have distinct roles:
-
-1. **`static/`**: Assets copied as-is (CSS, images, fonts, PDFs). Everything lands under `/static/...` so asset paths cannot collide with page routes.
-2. **`src/comp/`**: Reusable HTML files (page layouts, navbars, footers, cards). They are never emitted as standalone pages; they are only rendered when included by a page or another component.
-3. **`src/pages/`**: Output routes. `.html` files become pages, `.md` files render through `[each].html`, `[list].html` becomes the directory index, `[tag].html` generates tag archive pages, and `[pre]`/`[post]` files produce feeds or auxiliary files.
+- **`static/`**: Assets copied as-is (CSS, images, fonts, PDFs). Everything lands under `/static/...` so asset paths cannot collide with page routes.
+- **`src/comp/`**: Reusable HTML files (page layouts, navbars, footers, cards). They are never emitted as standalone pages; they are only rendered when included by a page or another component.
+- **`src/pages/`**: Output routes. `.html` files become pages, `.md` files render through `[each].html`, `[list].html` becomes the directory index, `[tag].html` generates tag archive pages, and `[pre]`/`[post]` files produce feeds or auxiliary files.
 
 Other file types inside `src/` (such as `src/main.ts` or `src/styles.css`) are ignored by `wmake`, so TypeScript or Tailwind source files can live directly in `src/`.
 
@@ -53,11 +49,7 @@ Other file types inside `src/` (such as `src/main.ts` or `src/styles.css`) are i
 | `src/pages/tags/[tag].html` | `out/tags/<tag>/index.html` (`/tags/<tag>/`) | Emits one page per unique tag found in frontmatter `tags:` |
 | `src/pages/sitemap[post].xml` | `out/sitemap.xml` | Runs after main pages and iterates generated files in `out/` |
 
-Two built-in checks catch common mistakes:
-- If a `.md` file sits in a folder without `[each].html`, the build fails with an error instead of silently skipping the post.
-- When you delete a source page or static file and rebuild, `wmake` removes the stale output file and any empty directories from `out/`.
-
----
+If a `.md` file sits in a folder without `[each].html`, the build fails with an error instead of silently skipping the post. When you delete a source page or static file and rebuild, `wmake` removes the stale output file and any empty directories from `out/`.
 
 ## Layouts and Components (`src/comp/`)
 
@@ -109,8 +101,6 @@ When `wmake` builds `out/about/index.html`:
 - **Named slots**: A layout can define extra slots with `<wm-comp-body name="head" />`, and callers fill them with `<wm-slot name="head">...</wm-slot>` (for example, page-specific `<link>` or `<meta>` tags).
 - **Cycle detection**: Circular includes (`a.html` -> `b.html` -> `a.html`) fail the build with `file:line:col`.
 
----
-
 ## Markdown Collections (`[each].html` and `[list].html`)
 
 To build a blog, docs section, or portfolio, place Markdown files alongside `[each].html` and `[list].html`.
@@ -123,7 +113,7 @@ Any `.md` file can start with a `---` frontmatter block containing `key: value` 
 ---
 title: My First Post
 desc: A short summary for cards and meta tags
-author: Alex
+author: Umut
 date: 2026-01-15
 tags: web, notes
 ---
@@ -218,8 +208,6 @@ Scan nested subdirectories (e.g. `src/pages/blog/2026/*.md`):
 | `limit` | *(unlimited)* | Maximum items to emit (applied after `sort`) |
 | `paginate` | *(off)* | On `[list].html`, splits items across `/blog/`, `/blog/2/`, ... and exposes `page_num`, `page_count`, `prev_page_url`, and `next_page_url` |
 
----
-
 ## Conditionals, Environment Variables, and Fetching Files
 
 ### Missing Keys and Warnings
@@ -275,8 +263,6 @@ Injects a local file (relative to the site root) or a remote `http://`/`https://
 
 Content is inserted verbatim by default; add `escape="true"` to HTML-escape it.
 
----
-
 ## Build Phases (`[pre]` and `[post]`)
 
 `wmake` runs builds in three phases:
@@ -319,8 +305,6 @@ This lets you generate `sitemap.xml` and `rss.xml` directly as templates:
 </rss>
 ```
 
----
-
 ## npm Hooks (Tailwind, TypeScript, esbuild)
 
 `wmake` runs external frontend tools through standard `package.json` scripts:
@@ -334,11 +318,9 @@ Both hooks receive three environment variables:
 - `WMAKE_OUT`: Absolute path to the output directory.
 - `WMAKE_MODE`: `"build"` during `wmake build`, or `"serve"` during `wmake serve`.
 
-> Tip: Write compiled CSS/JS from `wmake:post` straight into `$WMAKE_OUT/static/` instead of `static/`. That keeps built bundles out of git and avoids triggering the file watcher during `wmake serve`.
+Write compiled CSS/JS from `wmake:post` straight into `$WMAKE_OUT/static/` instead of `static/` so built bundles stay out of git and do not trigger the file watcher during `wmake serve`.
 
 Pass `--no-npm` to `wmake build` or `wmake serve` to skip npm checks and hooks.
-
----
 
 ## Dev Server and Production Builds
 
@@ -349,8 +331,6 @@ Run `wmake serve` during development:
 - Press `r` in the terminal to trigger a manual rebuild, or `Ctrl+C` to exit.
 
 Run `wmake build` for production. It sets `WMAKE_MODE=build` (enabling CSS/JS minification in the `full` template), skips drafts unless `--drafts` is passed, and prunes stale files from `out/`.
-
----
 
 ## Tag Reference
 

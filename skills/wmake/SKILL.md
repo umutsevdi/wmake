@@ -11,7 +11,7 @@ disable-model-invocation: true
 
 # wmake
 
-`wmake` is a zero-config static site generator that compiles plain HTML, reusable HTML components (`<wm-*>` tags), and GitHub Flavored Markdown into `out/`. Folder structure defines all routes; external JS/CSS toolchains run via `package.json` hooks.
+`wmake` is a static site generator that compiles plain HTML, reusable HTML components (`<wm-*>` tags), and GitHub Flavored Markdown into `out/`. Folder structure defines all routes; external JS/CSS toolchains run via `package.json` hooks.
 
 ## CLI Reference
 
@@ -67,7 +67,7 @@ All 11 supported tags (unknown `<wm-*>` tags or unknown attributes fail the buil
 | `<wm-slot>` | `name` (required) | Direct child of `<wm-comp>` that fills `<wm-comp-body name="..." />`. Must have closing `</wm-slot>`. |
 | `<wm-meta />` | `key` (required), `type` (`comp`\|`page`), `default`, `raw` (`true`\|`false`) | Inserts component arg or page metadata. Default lookup order: `comp` then `page`. HTML/XML-escaped by default in `.html`/`.xml`/`.svg`; pass `raw="true"` for unescaped output. |
 | `<wm-md />` | *(none)* | Inserts rendered GFM HTML for the active Markdown document (with unique heading `id`s). |
-| `<wm-toc />` | `min` (`1`–`6`, default `2`), `max` (`1`–`6`, default `4`) | Emits `<nav class="wm-toc"><ul><li class="wm-toc-hN"><a href="#id">...</a></li></ul></nav>` for the active Markdown document. |
+| `<wm-toc />` | `min` (`1`-`6`, default `2`), `max` (`1`-`6`, default `4`) | Emits `<nav class="wm-toc"><ul><li class="wm-toc-hN"><a href="#id">...</a></li></ul></nav>` for the active Markdown document. |
 | `<wm-iter>` | File mode: `type`, `src`, `depth`, `accept`, `ignore`, `sort`, `limit`, `paginate`<br>Tag mode: `type="tags"`, `scope` (`page`\|`site`), `base` (default `/tags`), `sort`, `limit` | Repeats body per matched file or tag. Must have closing `</wm-iter>`. |
 | `<wm-if>` | `cond` (`exist`\|`eq`\|`neq`\|`match`), `type` (`page`\|`comp`\|`env`), `key`, `value` (required for `eq`/`neq`/`match`) | Conditional block. `exist` is true when key is present and non-empty. `match` uses glob (`*`, `?`). Must have closing `</wm-if>`. |
 | `<wm-else>` | *(none)* | Optional fallback directly inside `<wm-if>...</wm-if>`. |
@@ -128,7 +128,7 @@ Execution order during `wmake build`:
 1. `npm install` (only if `package.json` has `dependencies`/`devDependencies` and `node_modules/` is missing) and `npm run wmake:pre` (if defined), skipped with `--no-npm`.
 2. **`[pre]` phase**: `<name>[pre].<ext>` pages run first; `<wm-iter>` scans source files in `src/pages/`.
 3. **Main phase**: copies `static/` and renders regular pages, `[each].html`, `[list].html`, and `[tag].html`.
-4. **`[post]` phase**: `<name>[post].<ext>` pages run last; `<wm-iter>` scans generated files in `out/` (retaining frontmatter on Markdown-generated `.html` files — use `accept="*.html"` for sitemaps/RSS).
+4. **`[post]` phase**: `<name>[post].<ext>` pages run last; `<wm-iter>` scans generated files in `out/` (retaining frontmatter on Markdown-generated `.html` files; use `accept="*.html"` for sitemaps/RSS).
 5. Stale files in `out/` are pruned.
 6. `npm run wmake:post` (if defined), skipped with `--no-npm`.
 
