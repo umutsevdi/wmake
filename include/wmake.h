@@ -175,7 +175,7 @@ public:
     ThreadPool(ThreadPool&&)                 = delete;
     ThreadPool& operator=(ThreadPool&&)      = delete;
 
-    void enqueue(std::move_only_function<void()> task);
+    void enqueue(std::function<void()> task);
     void wait();
 
 private:
@@ -184,7 +184,7 @@ private:
     std::mutex m_mutex;
     std::condition_variable m_cv;
     std::condition_variable m_done_cv;
-    std::queue<std::move_only_function<void()>> m_tasks;
+    std::queue<std::function<void()>> m_tasks;
     std::size_t m_pending = 0;
     bool m_stopping       = false;
     std::vector<std::jthread> m_workers;

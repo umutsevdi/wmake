@@ -17,9 +17,7 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE "Debug")
 endif()
 if(MSVC)
-    add_compile_options(/W4 /utf-8)
-else()
-    add_compile_options(-Wall -Wextra -Wpedantic)
+    add_compile_options(/utf-8)
 endif()
 if(WIN32)
     add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN NOGDI)
@@ -129,10 +127,29 @@ add_library(wmake_tree_sitter STATIC
     ${tree-sitter-html_SOURCE_DIR}/src/parser.c
     ${tree-sitter-html_SOURCE_DIR}/src/scanner.c
 )
+set_target_properties(wmake_tree_sitter PROPERTIES
+    C_STANDARD 11
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+)
+target_compile_definitions(wmake_tree_sitter
+    PRIVATE
+        _POSIX_C_SOURCE=200112L
+        _DEFAULT_SOURCE
+        _BSD_SOURCE
+        _DARWIN_C_SOURCE
+)
+target_compile_options(wmake_tree_sitter
+    PRIVATE
+        $<$<C_COMPILER_ID:MSVC>:/w>
+        $<$<C_COMPILER_ID:GNU,Clang,AppleClang>:-w>
+)
 target_include_directories(wmake_tree_sitter
     PRIVATE
         ${tree-sitter_SOURCE_DIR}/lib/src
         ${tree-sitter-html_SOURCE_DIR}/src
+)
+target_include_directories(wmake_tree_sitter
     SYSTEM PUBLIC
         ${tree-sitter_SOURCE_DIR}/lib/include
 )

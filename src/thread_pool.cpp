@@ -30,7 +30,7 @@ ThreadPool::~ThreadPool()
     m_cv.notify_all();
 }
 
-void ThreadPool::enqueue(std::move_only_function<void()> task)
+void ThreadPool::enqueue(std::function<void()> task)
 {
     {
         std::scoped_lock lock(m_mutex);
@@ -49,7 +49,7 @@ void ThreadPool::wait()
 void ThreadPool::worker_loop()
 {
     while (true) {
-        std::move_only_function<void()> task;
+        std::function<void()> task;
         {
             std::unique_lock lock(m_mutex);
             m_cv.wait(lock, [this] { return m_stopping || !m_tasks.empty(); });
