@@ -15,6 +15,7 @@
 #endif
 #include <sys/wait.h>
 #include <unistd.h>
+#include <cerrno>
 #endif
 
 #include <array>
@@ -22,6 +23,7 @@
 #include <cstdlib>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <ios>
 #include <optional>
@@ -91,6 +93,30 @@ std::expected<void, std::string> copy_file_overwrite(
             "Failed to copy file " + src.string() + ": " + ec.message());
     }
     return { };
+}
+
+bool is_path_within(
+    const std::filesystem::path& child, const std::filesystem::path& parent)
+{
+    const auto norm_parent = parent.lexically_normal();
+    const auto norm_child  = child.lexically_normal();
+    auto p_it              = norm_parent.begin();
+    auto c_it              = norm_child.begin();
+    while (p_it != norm_parent.end()) {
+        if (p_it->empty() || *p_it == ".") {
+            ++p_it;
+            continue;
+        }
+        while (c_it != norm_child.end() && (c_it->empty() || *c_it == ".")) {
+            ++c_it;
+        }
+        if (c_it == norm_child.end() || *c_it != *p_it) {
+            return false;
+        }
+        ++p_it;
+        ++c_it;
+    }
+    return true;
 }
 
 std::optional<std::string> get_env(std::string_view key)
@@ -390,6 +416,45 @@ std::expected<std::string, std::string> run_command_capture(
         return std::unexpected("Cannot run empty command");
     }
 
+    const std::string cwd_str = cwd.string();
+
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 1);
+    for (const std::string& arg : args) {
+        argv.push_back(const_cast<char*>(arg.c_str()));
+    }
+    argv.push_back(nullptr);
+
+    std::vector<std::string> env_strings;
+    std::vector<char*> envp;
+    if (!env.empty()) {
+        for (char** ep = current_environ(); ep != nullptr && *ep != nullptr;
+            ++ep) {
+            const std::string_view entry(*ep);
+            const std::size_t eq = entry.find('=');
+            const std::string_view name
+                = eq == std::string_view::npos ? entry : entry.substr(0, eq);
+            bool overridden = false;
+            for (const auto& [k, v] : env) {
+                if (k == name) {
+                    overridden = true;
+                    break;
+                }
+            }
+            if (!overridden) {
+                env_strings.emplace_back(entry);
+            }
+        }
+        for (const auto& [k, v] : env) {
+            env_strings.push_back(k + "=" + v);
+        }
+        envp.reserve(env_strings.size() + 1);
+        for (std::string& entry : env_strings) {
+            envp.push_back(entry.data());
+        }
+        envp.push_back(nullptr);
+    }
+
     std::array<int, 2> pipe_fds { -1, -1 };
     if (pipe(pipe_fds.data()) != 0) {
         return std::unexpected("Failed to create pipe for " + args[0]);
@@ -408,50 +473,22 @@ std::expected<std::string, std::string> run_command_capture(
         dup2(pipe_fds[1], STDERR_FILENO);
         close(pipe_fds[1]);
 
-        if (chdir(cwd.c_str()) != 0) {
+        if (chdir(cwd_str.c_str()) != 0) {
+            constexpr std::string_view MSG
+                = "Failed to change working directory\n";
+            const auto written = write(STDERR_FILENO, MSG.data(), MSG.size());
+            (void)written;
             _exit(127);
         }
 
-        std::vector<char*> argv;
-        argv.reserve(args.size() + 1);
-        for (const std::string& arg : args) {
-            argv.push_back(const_cast<char*>(arg.c_str()));
-        }
-        argv.push_back(nullptr);
-
-        std::vector<std::string> env_strings;
-        std::vector<char*> envp;
-        if (!env.empty()) {
-            for (char** ep = current_environ(); ep != nullptr && *ep != nullptr;
-                ++ep) {
-                const std::string_view entry(*ep);
-                const std::size_t eq        = entry.find('=');
-                const std::string_view name = eq == std::string_view::npos
-                    ? entry
-                    : entry.substr(0, eq);
-                bool overridden             = false;
-                for (const auto& [k, v] : env) {
-                    if (k == name) {
-                        overridden = true;
-                        break;
-                    }
-                }
-                if (!overridden) {
-                    env_strings.emplace_back(entry);
-                }
-            }
-            for (const auto& [k, v] : env) {
-                env_strings.push_back(k + "=" + v);
-            }
-            envp.reserve(env_strings.size() + 1);
-            for (std::string& entry : env_strings) {
-                envp.push_back(entry.data());
-            }
-            envp.push_back(nullptr);
+        if (!envp.empty()) {
             current_environ() = envp.data();
         }
 
         execvp(argv[0], argv.data());
+        constexpr std::string_view MSG = "Failed to execute command\n";
+        const auto written = write(STDERR_FILENO, MSG.data(), MSG.size());
+        (void)written;
         _exit(127);
     }
 
@@ -460,7 +497,13 @@ std::expected<std::string, std::string> run_command_capture(
     std::array<char, 4096> buf { };
     for (;;) {
         const auto n = read(pipe_fds[0], buf.data(), buf.size());
-        if (n <= 0) {
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (n == 0) {
             break;
         }
         captured.append(buf.data(), static_cast<std::size_t>(n));
@@ -468,19 +511,35 @@ std::expected<std::string, std::string> run_command_capture(
     close(pipe_fds[0]);
 
     int status = 0;
-    if (waitpid(pid, &status, 0) < 0) {
-        return std::unexpected("Failed waiting for command: " + args[0]);
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) {
+            return std::unexpected("Failed waiting for command: " + args[0]);
+        }
     }
-    if (status != 0) {
+
+    // NOLINTBEGIN(misc-include-cleaner) -- POSIX wait macros provided by
+    // <sys/wait.h>
+    const bool exited_ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (!exited_ok) {
         while (!captured.empty()
             && (captured.back() == '\n' || captured.back() == '\r')) {
             captured.pop_back();
         }
-        if (!captured.empty()) {
-            return std::unexpected(
-                "Command failed (" + args[0] + "):\n" + captured);
+        std::string reason;
+        if (WIFEXITED(status)) {
+            reason = std::format("exit code {}", WEXITSTATUS(status));
+        } else if (WIFSIGNALED(status)) {
+            reason = std::format("signal {}", WTERMSIG(status));
+        } else {
+            reason = "unknown status";
         }
-        return std::unexpected("Command failed: " + args[0]);
+        // NOLINTEND(misc-include-cleaner)
+        if (!captured.empty()) {
+            return std::unexpected(std::format(
+                "Command failed ({}, {}):\n{}", args[0], reason, captured));
+        }
+        return std::unexpected(
+            std::format("Command failed ({}, {})", args[0], reason));
     }
     return captured;
 }

@@ -151,7 +151,7 @@ namespace {
   var st={connected:true,error:"",warnings:[],ms:0,requests:[],open:false};
   function render(){
     var hasErr=!!st.error;
-    var hasWarn=!hasErr&&st.warnings.length>0;
+    var hasWarn=st.warnings.length>0;
     var clsState=!st.connected?"off":hasErr?"err":hasWarn?"warn":"ok";
     dot.className="dot "+clsState;
     meta.className="meta"+(hasErr?" err":hasWarn?" warn":"");
@@ -174,7 +174,8 @@ namespace {
       t.appendChild(lb);t.appendChild(cp);s.appendChild(t);
       s.appendChild(renderError(st.error));
       drawer.appendChild(s);
-    }else if(hasWarn){
+    }
+    if(hasWarn){
       var sw=document.createElement("div");
       var tw=document.createElement("div");tw.className="sec-t";
       var lbw=document.createElement("span");lbw.textContent="Warnings ("+st.warnings.length+")";
@@ -469,6 +470,9 @@ namespace {
         req_path.remove_prefix(1);
 
         const auto rel = std::filesystem::path(req_path).lexically_normal();
+        if (rel == ".wmake-manifest") {
+            return std::nullopt;
+        }
         for (const auto& part : rel) {
             if (part == "..") {
                 return std::nullopt;
@@ -546,7 +550,7 @@ namespace {
         }
 
         const auto t0 = std::chrono::steady_clock::now();
-        std::expected<BuildStats, std::string> res;
+        std::expected<BuildStats, BuildError> res;
         std::int64_t ms   = 0;
         std::uint64_t gen = 0;
         {
@@ -564,8 +568,8 @@ namespace {
                 state.last_error.clear();
                 state.last_warnings = res->warnings;
             } else {
-                state.last_error = res.error();
-                state.last_warnings.clear();
+                state.last_error    = res.error().message;
+                state.last_warnings = res.error().warnings;
             }
         }
 
@@ -576,17 +580,18 @@ namespace {
         if (res) {
             report.stats = std::move(*res);
         } else {
-            report.error = res.error();
+            report.error          = std::move(res.error().message);
+            report.stats.warnings = std::move(res.error().warnings);
         }
 
         if (!options.quiet) {
+            for (const std::string& w : report.stats.warnings) {
+                print_warning(w);
+            }
             if (!report.ok) {
                 print_error(
                     std::format("build failed ({}ms): {}", ms, report.error));
             } else {
-                for (const std::string& w : report.stats.warnings) {
-                    print_warning(w);
-                }
                 print_ok(std::format(
                     "{} in {}ms ({} static, {} comps, {} pages, {} md, "
                     "{} lists, {} post)",
@@ -689,50 +694,36 @@ std::expected<void, std::string> serve_site(
                 = resolve_output_file(options.build.output_dir, req.path);
             if (!file_path.has_value()) {
                 if (!state.last_error.empty()) {
-                    res.status = 500;
-                    record_request(state,
-                        ServeRequestReport {
-                            req.method, req.path, res.status });
+                    res.status             = 500;
                     const DevStatus status = snapshot_dev_status_locked(state);
                     res.set_content(
                         build_fallback_error_page(status, options.live_reload),
                         "text/html; charset=utf-8");
                 } else {
                     res.status = 404;
-                    record_request(state,
-                        ServeRequestReport {
-                            req.method, req.path, res.status });
                     res.set_content(
                         "404 Not Found\n", "text/plain; charset=utf-8");
                 }
+            } else if (auto body = read_file(*file_path); !body) {
+                res.status = 500;
+                res.set_content(body.error(), "text/plain; charset=utf-8");
             } else {
-                auto body = read_file(*file_path);
-                if (!body) {
-                    res.status = 500;
-                    record_request(state,
-                        ServeRequestReport {
-                            req.method, req.path, res.status });
-                    res.set_content(body.error(), "text/plain; charset=utf-8");
-                } else {
-                    res.status = 200;
-                    record_request(state,
-                        ServeRequestReport {
-                            req.method, req.path, res.status });
-                    const std::string ext = file_path->extension().string();
-                    const std::string_view mime = mime_for_ext(ext);
-                    if (ext == ".html" || ext == ".htm") {
-                        const DevStatus status
-                            = snapshot_dev_status_locked(state);
-                        *body = inject_dev_script(
-                            std::move(*body), options.live_reload, status);
-                    }
-                    res.set_content(*body, std::string(mime));
+                res.status                  = 200;
+                const std::string ext       = file_path->extension().string();
+                const std::string_view mime = mime_for_ext(ext);
+                if (ext == ".html" || ext == ".htm") {
+                    const DevStatus status = snapshot_dev_status_locked(state);
+                    *body                  = inject_dev_script(
+                        std::move(*body), options.live_reload, status);
                 }
+                res.set_content(*body, std::string(mime));
             }
 
+            const ServeRequestReport req_report { req.method, req.path,
+                res.status };
+            record_request(state, req_report);
             if (options.on_request) {
-                options.on_request(
-                    ServeRequestReport { req.method, req.path, res.status });
+                options.on_request(req_report);
             }
         });
 

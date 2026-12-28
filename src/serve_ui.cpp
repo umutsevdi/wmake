@@ -261,7 +261,8 @@ std::expected<void, std::string> run_serve_ui(const ServeOptions& options)
                 }
                 pos = nl + 1;
             }
-        } else if (!report.stats.warnings.empty()) {
+        }
+        if (!report.stats.warnings.empty()) {
             sections.push_back(ftxui::separatorEmpty());
             sections.push_back(ftxui::text("Warnings") | ftxui::bold
                 | ftxui::color(ftxui::Color::Yellow));

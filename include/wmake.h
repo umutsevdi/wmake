@@ -34,6 +34,12 @@ struct HeadingEntry {
     std::string text;
 };
 
+struct TagSummary {
+    std::string display;
+    std::string slug;
+    std::size_t count = 0;
+};
+
 struct MarkdownDoc {
     std::filesystem::path rel_path;
     std::filesystem::path rel_dir;
@@ -97,6 +103,11 @@ struct BuildStats {
     std::size_t tag_pages     = 0;
     std::size_t post_pages    = 0;
     std::size_t pruned_files  = 0;
+    std::vector<std::string> warnings;
+};
+
+struct BuildError {
+    std::string message;
     std::vector<std::string> warnings;
 };
 
@@ -248,6 +259,9 @@ constexpr bool glob_match_any(
 [[nodiscard]] std::expected<void, std::string> copy_file_overwrite(
     const std::filesystem::path& src, const std::filesystem::path& dst);
 
+[[nodiscard]] bool is_path_within(
+    const std::filesystem::path& child, const std::filesystem::path& parent);
+
 [[nodiscard]] std::optional<std::string> get_env(std::string_view key);
 
 [[nodiscard]] bool is_interactive_tty() noexcept;
@@ -273,6 +287,9 @@ void print_ok(std::string_view message);
 
 [[nodiscard]] std::vector<std::string> split_tags(std::string_view raw);
 
+[[nodiscard]] std::vector<TagSummary> collect_site_tags(
+    std::span<const MarkdownDoc> docs);
+
 [[nodiscard]] std::filesystem::path clean_html_out_rel(
     const std::filesystem::path& page_rel);
 
@@ -292,7 +309,7 @@ void print_ok(std::string_view message);
 [[nodiscard]] std::expected<std::string, std::string> render_html_template(
     std::string_view html, const RenderContext& ctx);
 
-[[nodiscard]] std::expected<BuildStats, std::string> build_site(
+[[nodiscard]] std::expected<BuildStats, BuildError> build_site(
     const BuildOptions& options);
 
 [[nodiscard]] std::expected<void, std::string> serve_site(

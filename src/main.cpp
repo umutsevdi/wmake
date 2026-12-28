@@ -2,23 +2,21 @@
 
 #include <CLI/CLI.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <format>
 #include <stop_token>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
 
-std::stop_source* g_serve_stop = nullptr;
+volatile std::sig_atomic_t g_shutdown_requested = 0;
 
-void handle_shutdown_signal(int)
-{
-    if (g_serve_stop != nullptr) {
-        g_serve_stop->request_stop();
-    }
-}
+void handle_shutdown_signal(int) { g_shutdown_requested = 1; }
 
 void add_build_options(CLI::App* cmd, wm::BuildOptions& options, bool& skip_npm)
 {
@@ -42,7 +40,8 @@ int main(int argc, char** argv)
     CLI::App app { wm::format_brand()
         + " v" WMAKE_VERSION " - Static site generator" };
     app.set_version_flag("-v,--version",
-        wm::format_brand() + " v" WMAKE_VERSION " (Umut Sevdi)");
+        wm::format_brand()
+            + " v" WMAKE_VERSION " (Umut Sevdi <mail@umutsevdi.com>)");
     app.require_subcommand(0, 1);
 
     wm::BuildOptions build_options;
@@ -132,14 +131,26 @@ int main(int argc, char** argv)
         }
 
         std::stop_source stop_src;
-        g_serve_stop = &stop_src;
+        g_shutdown_requested = 0;
         std::signal(SIGINT, handle_shutdown_signal);
 #ifndef _WIN32
         std::signal(SIGTERM, handle_shutdown_signal);
 #endif
 
+        std::atomic<bool> serve_done { false };
+        std::jthread signal_watcher([&] {
+            while (!serve_done.load(std::memory_order_acquire)) {
+                if (g_shutdown_requested != 0) {
+                    stop_src.request_stop();
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+        });
+
         const auto res = wm::serve_site(serve_options, stop_src.get_token());
-        g_serve_stop   = nullptr;
+        serve_done.store(true, std::memory_order_release);
+        signal_watcher.join();
         if (!res) {
             wm::print_error(res.error());
             return EXIT_FAILURE;
@@ -150,7 +161,10 @@ int main(int argc, char** argv)
     build_options.run_npm = !skip_npm;
     const auto result     = wm::build_site(build_options);
     if (!result) {
-        wm::print_error(result.error());
+        for (const std::string& warning : result.error().warnings) {
+            wm::print_warning(warning);
+        }
+        wm::print_error(result.error().message);
         return EXIT_FAILURE;
     }
 

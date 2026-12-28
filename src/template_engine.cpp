@@ -7,6 +7,7 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <expected>
 #include <filesystem>
 #include <format>
@@ -60,19 +61,56 @@ namespace {
 
     constexpr std::string_view WM_TAG_PREFIX = "<wm-";
 
-    constexpr std::array<std::string_view, 11> ALL_WM_TAGS = {
-        "wm-md",
-        "wm-toc",
-        "wm-meta",
-        "wm-comp",
-        "wm-comp-body",
-        "wm-slot",
-        "wm-iter",
-        "wm-if",
-        "wm-else",
-        "wm-getenv",
-        "wm-fetch",
-    };
+    template <typename Enum, std::size_t N>
+    constexpr Enum lookup_enum(
+        const std::array<std::pair<std::string_view, Enum>, N>& table,
+        std::string_view name, Enum fallback) noexcept
+    {
+        for (const auto& [k, v] : table) {
+            if (k == name) {
+                return v;
+            }
+        }
+        return fallback;
+    }
+
+    constexpr std::array<std::pair<std::string_view, TagKind>, 11> TAG_TABLE
+        = { {
+            { "wm-md", TAG_MD },
+            { "wm-toc", TAG_TOC },
+            { "wm-meta", TAG_META },
+            { "wm-comp", TAG_COMP },
+            { "wm-comp-body", TAG_COMP_BODY },
+            { "wm-slot", TAG_SLOT },
+            { "wm-iter", TAG_ITER },
+            { "wm-if", TAG_IF },
+            { "wm-else", TAG_ELSE },
+            { "wm-getenv", TAG_GETENV },
+            { "wm-fetch", TAG_FETCH },
+        } };
+
+    constexpr std::array<std::string_view, 11> ALL_WM_TAGS = [] {
+        std::array<std::string_view, 11> names { };
+        for (std::size_t i = 0; i < TAG_TABLE.size(); ++i) {
+            names[i] = TAG_TABLE[i].first;
+        }
+        return names;
+    }();
+
+    constexpr std::array<std::pair<std::string_view, IfType>, 3> IF_TYPE_TABLE
+        = { {
+            { "page", IF_TYPE_PAGE },
+            { "comp", IF_TYPE_COMP },
+            { "env", IF_TYPE_ENV },
+        } };
+
+    constexpr std::array<std::pair<std::string_view, IfCond>, 4> IF_COND_TABLE
+        = { {
+            { "exist", IF_COND_EXIST },
+            { "eq", IF_COND_EQ },
+            { "neq", IF_COND_NEQ },
+            { "match", IF_COND_MATCH },
+        } };
 
     constexpr std::array<std::string_view, 0> NO_ATTRS  = { };
     constexpr std::array<std::string_view, 2> TOC_ATTRS = { "min", "max" };
@@ -94,71 +132,17 @@ namespace {
 
     constexpr TagKind classify_tag(std::string_view name) noexcept
     {
-        if (name == "wm-md") {
-            return TAG_MD;
-        }
-        if (name == "wm-toc") {
-            return TAG_TOC;
-        }
-        if (name == "wm-meta") {
-            return TAG_META;
-        }
-        if (name == "wm-iter") {
-            return TAG_ITER;
-        }
-        if (name == "wm-comp") {
-            return TAG_COMP;
-        }
-        if (name == "wm-comp-body") {
-            return TAG_COMP_BODY;
-        }
-        if (name == "wm-slot") {
-            return TAG_SLOT;
-        }
-        if (name == "wm-getenv") {
-            return TAG_GETENV;
-        }
-        if (name == "wm-fetch") {
-            return TAG_FETCH;
-        }
-        if (name == "wm-if") {
-            return TAG_IF;
-        }
-        if (name == "wm-else") {
-            return TAG_ELSE;
-        }
-        return TAG_NONE;
+        return lookup_enum(TAG_TABLE, name, TAG_NONE);
     }
 
     constexpr IfType classify_if_type(std::string_view name) noexcept
     {
-        if (name == "page") {
-            return IF_TYPE_PAGE;
-        }
-        if (name == "comp") {
-            return IF_TYPE_COMP;
-        }
-        if (name == "env") {
-            return IF_TYPE_ENV;
-        }
-        return IF_TYPE_NONE;
+        return lookup_enum(IF_TYPE_TABLE, name, IF_TYPE_NONE);
     }
 
     constexpr IfCond classify_if_cond(std::string_view name) noexcept
     {
-        if (name == "exist") {
-            return IF_COND_EXIST;
-        }
-        if (name == "eq") {
-            return IF_COND_EQ;
-        }
-        if (name == "neq") {
-            return IF_COND_NEQ;
-        }
-        if (name == "match") {
-            return IF_COND_MATCH;
-        }
-        return IF_COND_NONE;
+        return lookup_enum(IF_COND_TABLE, name, IF_COND_NONE);
     }
 
     constexpr bool eval_if_cond(IfCond cond,
@@ -195,6 +179,13 @@ namespace {
             return p;
         }();
         return parser.get();
+    }
+
+    std::unique_ptr<TSTree, TreeDeleter> parse_html_tree(std::string_view text)
+    {
+        return std::unique_ptr<TSTree, TreeDeleter>(
+            ts_parser_parse_string(thread_html_parser(), nullptr, text.data(),
+                static_cast<std::uint32_t>(text.size())));
     }
 
     std::string_view node_text(TSNode node, std::string_view src) noexcept
@@ -773,14 +764,14 @@ namespace {
                 "Expected 'true' or 'false' for {}=\"...\".", attr_name)));
     }
 
-    std::expected<void, std::string> validate_uint_attr(TSNode open_tag,
+    std::expected<std::size_t, std::string> validate_uint_attr(TSNode open_tag,
         std::string_view source, const SourceLoc& loc,
         std::string_view tag_name, std::string_view attr_name,
-        std::size_t min_val, std::size_t max_val)
+        std::size_t min_val, std::size_t max_val, std::size_t default_val)
     {
         const auto val = find_attribute(open_tag, source, attr_name);
         if (!val.has_value()) {
-            return { };
+            return default_val;
         }
         std::size_t parsed = 0;
         const auto [ptr, ec]
@@ -797,7 +788,7 @@ namespace {
                     attr_name, tag_name),
                 std::format("Expected {} for {}=\"...\".", range, attr_name)));
         }
-        return { };
+        return parsed;
     }
 
     void append_escaped(
@@ -973,9 +964,7 @@ namespace {
             return std::string(raw);
         }
 
-        TSParser* parser = thread_html_parser();
-        std::unique_ptr<TSTree, TreeDeleter> tree(ts_parser_parse_string(parser,
-            nullptr, raw.data(), static_cast<std::uint32_t>(raw.size())));
+        auto tree = parse_html_tree(raw);
         if (!tree) {
             return std::string(raw);
         }
@@ -1057,167 +1046,11 @@ namespace {
         frame.scope_id   = scope_id;
         frame.wrap_quote = wrap_quote;
 
-        TSParser* parser = thread_html_parser();
-        frame.tree.reset(
-            ts_parser_parse_string(parser, nullptr, frame.source.data(),
-                static_cast<std::uint32_t>(frame.source.size())));
-
+        frame.tree = parse_html_tree(frame.source);
         if (frame.tree) {
             frame.nodes.push_back(ts_tree_root_node(frame.tree.get()));
         }
         return frame;
-    }
-
-    void flush_verbatim(
-        std::string& output, const RenderFrame& frame, std::uint32_t upto)
-    {
-        if (upto > frame.cursor) {
-            output.append(
-                frame.source.data() + frame.cursor, upto - frame.cursor);
-        }
-    }
-
-    std::expected<void, std::string> handle_if_tag(TSNode node,
-        const TagInfo& info, const std::string& source,
-        const std::string& file_name, std::uint32_t base_line,
-        std::size_t scope_id, const std::vector<RenderScope>& scopes,
-        const RenderContext& ctx, std::vector<RenderFrame>& frames)
-    {
-        const SourceLoc loc { file_name, base_line };
-        if (auto res = validate_allowed_attrs(
-                info.open_tag, source, loc, "wm-if", IF_ATTRS);
-            !res) {
-            return res;
-        }
-        const auto cond_attr = find_attribute(info.open_tag, source, "cond");
-        const auto type_attr = find_attribute(info.open_tag, source, "type");
-        const auto key_attr  = find_attribute(info.open_tag, source, "key");
-
-        const IfCond if_cond = classify_if_cond(cond_attr.value_or(""));
-        const IfType if_type = classify_if_type(type_attr.value_or(""));
-
-        if (if_cond == IF_COND_NONE) {
-            const std::string msg
-                = (!cond_attr.has_value() || cond_attr->empty())
-                ? "<wm-if> is missing the required 'cond' attribute."
-                : std::format("<wm-if> has unknown cond '{}'.", *cond_attr);
-            return std::unexpected(format_error(loc, info.open_tag, source, msg,
-                "Use cond=\"exist\", \"eq\", \"neq\", or \"match\"."));
-        }
-        if (if_type == IF_TYPE_NONE) {
-            const std::string msg
-                = (!type_attr.has_value() || type_attr->empty())
-                ? "<wm-if> is missing the required 'type' attribute."
-                : std::format("<wm-if> has unknown type '{}'.", *type_attr);
-            return std::unexpected(format_error(loc, info.open_tag, source, msg,
-                "Use type=\"page\" (frontmatter), \"comp\" (component args), "
-                "or \"env\" (environment)."));
-        }
-        if (!key_attr.has_value() || key_attr->empty()) {
-            return std::unexpected(format_error(loc, info.open_tag, source,
-                "<wm-if> is missing the required 'key' attribute.",
-                "Specify the key to test, e.g. <wm-if cond=\"exist\" "
-                "type=\"page\" key=\"author\">."));
-        }
-
-        const auto val_attr = find_attribute(info.open_tag, source, "value");
-        if (if_cond != IF_COND_EXIST && !val_attr.has_value()) {
-            return std::unexpected(format_error(loc, info.open_tag, source,
-                std::format("<wm-if cond=\"{}\"> requires a 'value' attribute.",
-                    cond_attr.value_or("")),
-                "Provide value=\"...\" to compare against, or use "
-                "cond=\"exist\"."));
-        }
-        if (if_cond == IF_COND_EXIST && val_attr.has_value()
-            && ctx.warnings != nullptr) {
-            ctx.warnings->push_back(format_loc(loc, info.open_tag)
-                + ": 'value' attribute on <wm-if cond=\"exist\"> is ignored");
-        }
-
-        const SourceLoc tag_loc { file_name,
-            base_line + ts_node_start_point(info.open_tag).row };
-        std::string expected;
-        if (val_attr.has_value()) {
-            auto exp_res = expand_inline_meta(
-                *val_attr, scopes[scope_id], tag_loc, ctx.warnings);
-            if (!exp_res) {
-                return std::unexpected(std::move(exp_res.error()));
-            }
-            expected = std::move(*exp_res);
-        }
-
-        const auto actual
-            = lookup_if_value(if_type, *key_attr, scopes[scope_id]);
-        const std::optional<std::string_view> actual_sv = actual.has_value()
-            ? std::optional<std::string_view>(*actual)
-            : std::nullopt;
-        const bool matched = eval_if_cond(if_cond, actual_sv, expected);
-
-        if (!info.close_tag.has_value()) {
-            return std::unexpected(format_error(loc, info.open_tag, source,
-                "<wm-if> has no closing </wm-if> tag.",
-                "Wrap conditional content between <wm-if ...> and </wm-if>."));
-        }
-
-        const std::uint32_t body_start = ts_node_end_byte(info.open_tag);
-        const std::uint32_t body_end   = ts_node_start_byte(*info.close_tag);
-        const std::uint32_t body_line
-            = base_line + ts_node_end_point(info.open_tag).row;
-
-        std::optional<TSNode> else_node;
-        const std::uint32_t if_children = ts_node_child_count(node);
-        for (std::uint32_t i = 0; i < if_children; ++i) {
-            const TSNode ch = ts_node_child(node, i);
-            if (std::string_view(ts_node_type(ch)) == "element") {
-                const TagInfo ch_info = inspect_element(ch, source);
-                if (classify_tag(ch_info.name) == TAG_ELSE) {
-                    if (auto res = validate_allowed_attrs(
-                            ch_info.open_tag, source, loc, "wm-else", NO_ATTRS);
-                        !res) {
-                        return res;
-                    }
-                    else_node = ch;
-                    break;
-                }
-            }
-        }
-
-        if (matched && body_end >= body_start) {
-            std::string body;
-            if (else_node.has_value()) {
-                const std::uint32_t else_start = ts_node_start_byte(*else_node);
-                const std::uint32_t else_end   = ts_node_end_byte(*else_node);
-                if (else_start > body_start) {
-                    body.append(
-                        source.data() + body_start, else_start - body_start);
-                }
-                if (body_end > else_end) {
-                    body.append(source.data() + else_end, body_end - else_end);
-                }
-            } else {
-                body.assign(source.data() + body_start, body_end - body_start);
-            }
-            if (!body.empty()) {
-                frames.push_back(make_frame(
-                    std::move(body), scope_id, file_name, body_line));
-            }
-        } else if (!matched && else_node.has_value()) {
-            const TagInfo else_info = inspect_element(*else_node, source);
-            if (else_info.close_tag.has_value()) {
-                const std::uint32_t es = ts_node_end_byte(else_info.open_tag);
-                const std::uint32_t ee
-                    = ts_node_start_byte(*else_info.close_tag);
-                const std::uint32_t else_line
-                    = base_line + ts_node_end_point(else_info.open_tag).row;
-                if (ee > es) {
-                    frames.push_back(
-                        make_frame(std::string(source.data() + es, ee - es),
-                            scope_id, file_name, else_line));
-                }
-            }
-        }
-
-        return { };
     }
 
     std::expected<void, std::string> emit_toc(std::string& out,
@@ -1229,21 +1062,19 @@ namespace {
             !res) {
             return res;
         }
-        if (auto res
-            = validate_uint_attr(open_tag, src, loc, "wm-toc", "min", 1, 6);
-            !res) {
-            return res;
+        const auto min_res
+            = validate_uint_attr(open_tag, src, loc, "wm-toc", "min", 1, 6, 2);
+        if (!min_res) {
+            return std::unexpected(min_res.error());
         }
-        if (auto res
-            = validate_uint_attr(open_tag, src, loc, "wm-toc", "max", 1, 6);
-            !res) {
-            return res;
+        const auto max_res
+            = validate_uint_attr(open_tag, src, loc, "wm-toc", "max", 1, 6, 4);
+        if (!max_res) {
+            return std::unexpected(max_res.error());
         }
 
-        const int min_lvl
-            = static_cast<int>(parse_size_attr(open_tag, src, "min", 2));
-        const int max_lvl
-            = static_cast<int>(parse_size_attr(open_tag, src, "max", 4));
+        const int min_lvl = static_cast<int>(*min_res);
+        const int max_lvl = static_cast<int>(*max_res);
         if (min_lvl > max_lvl) {
             return std::unexpected(format_error(loc, open_tag, src,
                 std::format("<wm-toc> has min ({}) greater than max ({}).",
@@ -1276,450 +1107,818 @@ namespace {
         return { };
     }
 
-    std::expected<void, std::string> handle_comp_tag(TSNode node,
-        const TagInfo& info, const std::string& source,
-        const std::string& file_name, std::uint32_t base_line,
-        std::size_t scope_id, std::vector<RenderScope>& scopes,
-        const RenderContext& ctx, std::vector<RenderFrame>& frames)
-    {
-        const SourceLoc loc { file_name, base_line };
-        const auto src_attr = find_attribute(info.open_tag, source, "src");
-        if (!src_attr.has_value() || src_attr->empty()) {
-            return std::unexpected(format_error(loc, info.open_tag, source,
-                "<wm-comp> is missing the required 'src' attribute.",
-                "Pass a component path under src/comp/, e.g. <wm-comp "
-                "src=\"/base.html\">."));
+    struct TemplateVm {
+        const RenderContext& ctx;
+        std::vector<RenderScope> scopes;
+        std::deque<RenderFrame> frames;
+        std::string output;
+
+        void flush_verbatim(const RenderFrame& frame, std::uint32_t upto)
+        {
+            if (upto > frame.cursor) {
+                output.append(
+                    frame.source.data() + frame.cursor, upto - frame.cursor);
+            }
         }
 
-        const auto resolved = resolve_component(ctx.components, *src_attr);
-        if (!resolved.has_value()) {
-            const auto norm = normalize_comp_key(*src_attr);
-            std::string expected_path;
-            if (norm.has_value()) {
-                expected_path = "src/comp/" + *norm;
-                if (!std::filesystem::path(*norm).has_extension()) {
-                    expected_path.append(".html");
+        std::expected<void, std::string> handle_if(
+            TSNode node, const TagInfo& info, const RenderFrame& frame)
+        {
+            const std::string_view source = frame.source;
+            const SourceLoc loc { frame.file_name, frame.base_line };
+            if (auto res = validate_allowed_attrs(
+                    info.open_tag, source, loc, "wm-if", IF_ATTRS);
+                !res) {
+                return res;
+            }
+            const auto cond_attr
+                = find_attribute(info.open_tag, source, "cond");
+            const auto type_attr
+                = find_attribute(info.open_tag, source, "type");
+            const auto key_attr = find_attribute(info.open_tag, source, "key");
+
+            const IfCond if_cond = classify_if_cond(cond_attr.value_or(""));
+            const IfType if_type = classify_if_type(type_attr.value_or(""));
+
+            if (if_cond == IF_COND_NONE) {
+                const std::string msg
+                    = (!cond_attr.has_value() || cond_attr->empty())
+                    ? "<wm-if> is missing the required 'cond' attribute."
+                    : std::format("<wm-if> has unknown cond '{}'.", *cond_attr);
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    msg, "Use cond=\"exist\", \"eq\", \"neq\", or \"match\"."));
+            }
+            if (if_type == IF_TYPE_NONE) {
+                const std::string msg
+                    = (!type_attr.has_value() || type_attr->empty())
+                    ? "<wm-if> is missing the required 'type' attribute."
+                    : std::format("<wm-if> has unknown type '{}'.", *type_attr);
+                return std::unexpected(
+                    format_error(loc, info.open_tag, source, msg,
+                        "Use type=\"page\" (frontmatter), \"comp\" (component "
+                        "args), or \"env\" (environment)."));
+            }
+            if (!key_attr.has_value() || key_attr->empty()) {
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    "<wm-if> is missing the required 'key' attribute.",
+                    "Specify the key to test, e.g. <wm-if cond=\"exist\" "
+                    "type=\"page\" key=\"author\">."));
+            }
+
+            const auto val_attr
+                = find_attribute(info.open_tag, source, "value");
+            if (if_cond != IF_COND_EXIST && !val_attr.has_value()) {
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    std::format(
+                        "<wm-if cond=\"{}\"> requires a 'value' attribute.",
+                        cond_attr.value_or("")),
+                    "Provide value=\"...\" to compare against, or use "
+                    "cond=\"exist\"."));
+            }
+            if (if_cond == IF_COND_EXIST && val_attr.has_value()
+                && ctx.warnings != nullptr) {
+                ctx.warnings->push_back(format_loc(loc, info.open_tag)
+                    + ": 'value' attribute on <wm-if cond=\"exist\"> is "
+                      "ignored");
+            }
+
+            const SourceLoc tag_loc { frame.file_name,
+                frame.base_line + ts_node_start_point(info.open_tag).row };
+            std::string expected;
+            if (val_attr.has_value()) {
+                auto exp_res = expand_inline_meta(
+                    *val_attr, scopes[frame.scope_id], tag_loc, ctx.warnings);
+                if (!exp_res) {
+                    return std::unexpected(std::move(exp_res.error()));
                 }
+                expected = std::move(*exp_res);
             }
-            const std::string msg  = expected_path.empty()
-                ? std::format("Component not found: '{}'.", *src_attr)
-                : std::format("Component not found: '{}' (expected {}).",
-                      *src_attr, expected_path);
-            const std::string hint = expected_path.empty()
-                ? "Check the src=\"...\" path; components live under src/comp/."
-                : std::format(
-                      "Create {} or check the path passed to src=\"...\".",
-                      expected_path);
-            return std::unexpected(
-                format_error(loc, info.open_tag, source, msg, hint));
-        }
 
-        const auto& [comp_key, comp_html] = *resolved;
-        const auto& parent_stack          = scopes[scope_id].comp_stack;
-        if (std::ranges::find(parent_stack, comp_key) != parent_stack.end()) {
-            std::string chain;
-            for (const std::string& item : parent_stack) {
-                chain.append(item);
-                chain.append(" -> ");
+            const auto actual
+                = lookup_if_value(if_type, *key_attr, scopes[frame.scope_id]);
+            const std::optional<std::string_view> actual_sv = actual.has_value()
+                ? std::optional<std::string_view>(*actual)
+                : std::nullopt;
+            const bool matched = eval_if_cond(if_cond, actual_sv, expected);
+
+            if (!info.close_tag.has_value()) {
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    "<wm-if> has no closing </wm-if> tag.",
+                    "Wrap conditional content between <wm-if ...> and "
+                    "</wm-if>."));
             }
-            chain.append(comp_key);
-            return std::unexpected(format_error(loc, info.open_tag, source,
-                std::format("Circular component include: {}.", chain),
-                "Remove one of the nested <wm-comp> calls to break the "
-                "cycle."));
-        }
 
-        RenderScope child_scope;
-        child_scope.current_dir = scopes[scope_id].current_dir;
-        child_scope.active_doc  = scopes[scope_id].active_doc;
-        child_scope.slot_scope  = scope_id;
-        child_scope.slot_file   = file_name;
-        child_scope.comp_stack  = parent_stack;
-        child_scope.comp_stack.push_back(comp_key);
-
-        const SourceLoc tag_loc { file_name,
-            base_line + ts_node_start_point(info.open_tag).row };
-        for (const TagAttribute& attr :
-            collect_attributes(info.open_tag, source)) {
-            if (attr.name == "src") {
-                continue;
-            }
-            auto expanded = expand_inline_meta(
-                attr.value, scopes[scope_id], tag_loc, ctx.warnings);
-            if (!expanded) {
-                return std::unexpected(std::move(expanded.error()));
-            }
-            child_scope.comp_meta.emplace(
-                std::string(attr.name), std::move(*expanded));
-        }
-
-        if (info.close_tag.has_value()) {
             const std::uint32_t body_start = ts_node_end_byte(info.open_tag);
             const std::uint32_t body_end = ts_node_start_byte(*info.close_tag);
-            child_scope.slot_base_line
-                = base_line + ts_node_end_point(info.open_tag).row;
+            const std::uint32_t body_line
+                = frame.base_line + ts_node_end_point(info.open_tag).row;
 
-            std::vector<std::pair<std::uint32_t, std::uint32_t>> slot_ranges;
-            const std::uint32_t child_count = ts_node_child_count(node);
-            for (std::uint32_t i = 0; i < child_count; ++i) {
+            std::optional<TSNode> else_node;
+            const std::uint32_t if_children = ts_node_child_count(node);
+            for (std::uint32_t i = 0; i < if_children; ++i) {
                 const TSNode ch = ts_node_child(node, i);
-                if (std::string_view(ts_node_type(ch)) != "element") {
-                    continue;
-                }
-                const TagInfo ch_info = inspect_element(ch, source);
-                if (classify_tag(ch_info.name) != TAG_SLOT) {
-                    continue;
-                }
-                if (auto res = validate_allowed_attrs(
-                        ch_info.open_tag, source, loc, "wm-slot", SLOT_ATTRS);
-                    !res) {
-                    return res;
-                }
-                const auto slot_name
-                    = find_attribute(ch_info.open_tag, source, "name");
-                if (!slot_name.has_value() || slot_name->empty()) {
-                    return std::unexpected(format_error(loc, ch_info.open_tag,
-                        source,
-                        "<wm-slot> is missing the required 'name' attribute.",
-                        "Provide a slot name, e.g. <wm-slot "
-                        "name=\"head\">...</wm-slot>."));
-                }
-                if (!ch_info.close_tag.has_value()) {
-                    return std::unexpected(format_error(loc, ch_info.open_tag,
-                        source, "<wm-slot> has no closing </wm-slot> tag.",
-                        "Wrap slot content between <wm-slot name=\"...\"> and "
-                        "</wm-slot>."));
-                }
-                const std::uint32_t ss = ts_node_end_byte(ch_info.open_tag);
-                const std::uint32_t se = ts_node_start_byte(*ch_info.close_tag);
-                if (se >= ss) {
-                    auto& entry
-                        = child_scope.named_slots[std::string(*slot_name)];
-                    if (entry.html.empty()) {
-                        entry.base_line = base_line
-                            + ts_node_end_point(ch_info.open_tag).row;
+                if (std::string_view(ts_node_type(ch)) == "element") {
+                    const TagInfo ch_info = inspect_element(ch, source);
+                    if (classify_tag(ch_info.name) == TAG_ELSE) {
+                        if (auto res = validate_allowed_attrs(ch_info.open_tag,
+                                source, loc, "wm-else", NO_ATTRS);
+                            !res) {
+                            return res;
+                        }
+                        else_node = ch;
+                        break;
                     }
-                    entry.html.append(source.data() + ss, se - ss);
                 }
-                slot_ranges.emplace_back(
-                    ts_node_start_byte(ch), ts_node_end_byte(ch));
             }
 
-            if (body_end >= body_start) {
-                std::uint32_t cursor = body_start;
-                for (const auto& [rs, re] : slot_ranges) {
-                    if (rs > cursor) {
-                        child_scope.slot_html.append(
-                            source.data() + cursor, rs - cursor);
+            if (matched && body_end >= body_start) {
+                std::string body;
+                if (else_node.has_value()) {
+                    const std::uint32_t else_start
+                        = ts_node_start_byte(*else_node);
+                    const std::uint32_t else_end = ts_node_end_byte(*else_node);
+                    if (else_start > body_start) {
+                        body.append(source.data() + body_start,
+                            else_start - body_start);
                     }
-                    cursor = re;
+                    if (body_end > else_end) {
+                        body.append(
+                            source.data() + else_end, body_end - else_end);
+                    }
+                } else {
+                    body.assign(
+                        source.data() + body_start, body_end - body_start);
                 }
-                if (body_end > cursor) {
-                    child_scope.slot_html.append(
-                        source.data() + cursor, body_end - cursor);
+                if (!body.empty()) {
+                    frames.push_back(make_frame(std::move(body), frame.scope_id,
+                        frame.file_name, body_line));
+                }
+            } else if (!matched && else_node.has_value()) {
+                const TagInfo else_info = inspect_element(*else_node, source);
+                if (else_info.close_tag.has_value()) {
+                    const std::uint32_t es
+                        = ts_node_end_byte(else_info.open_tag);
+                    const std::uint32_t ee
+                        = ts_node_start_byte(*else_info.close_tag);
+                    const std::uint32_t else_line = frame.base_line
+                        + ts_node_end_point(else_info.open_tag).row;
+                    if (ee > es) {
+                        frames.push_back(
+                            make_frame(std::string(source.data() + es, ee - es),
+                                frame.scope_id, frame.file_name, else_line));
+                    }
                 }
             }
-        }
 
-        const std::size_t child_id = scopes.size();
-        scopes.push_back(std::move(child_scope));
-        frames.push_back(
-            make_frame(*comp_html, child_id, "src/comp/" + comp_key, 0));
-        return { };
-    }
-
-    std::expected<void, std::string> handle_fetch_tag(std::string& output,
-        const TagInfo& info, const std::string& source,
-        const std::string& file_name, std::uint32_t base_line,
-        const RenderScope& scope, const RenderContext& ctx)
-    {
-        const SourceLoc loc { file_name, base_line };
-        if (auto res = validate_allowed_attrs(
-                info.open_tag, source, loc, "wm-fetch", FETCH_ATTRS);
-            !res) {
-            return res;
-        }
-        if (auto res = validate_bool_attr(
-                info.open_tag, source, loc, "wm-fetch", "escape");
-            !res) {
-            return res;
-        }
-        const auto src_attr = find_attribute(info.open_tag, source, "src");
-        if (!src_attr.has_value() || src_attr->empty()) {
-            return std::unexpected(format_error(loc, info.open_tag, source,
-                "<wm-fetch> is missing the required 'src' attribute.",
-                "Provide a file path relative to the site root or an "
-                "http(s):// URL."));
-        }
-
-        const SourceLoc tag_loc { file_name,
-            base_line + ts_node_start_point(info.open_tag).row };
-        auto resolved_res
-            = expand_inline_meta(*src_attr, scope, tag_loc, ctx.warnings);
-        if (!resolved_res) {
-            return std::unexpected(std::move(resolved_res.error()));
-        }
-        const std::string resolved_src = std::move(*resolved_res);
-        const auto fallback = find_attribute(info.open_tag, source, "default");
-        const auto esc_attr = find_attribute(info.open_tag, source, "escape");
-        const EscapeMode mode = (esc_attr.has_value() && *esc_attr == "true")
-            ? ESCAPE_HTML
-            : ESCAPE_NONE;
-
-        std::expected<std::string, std::string> fetched;
-        if (resolved_src.starts_with("http://")
-            || resolved_src.starts_with("https://")) {
-            fetched = fetch_url(resolved_src);
-        } else {
-            std::string_view rel(resolved_src);
-            while (!rel.empty() && rel.front() == '/') {
-                rel.remove_prefix(1);
-            }
-            const auto path = ctx.input_dir / std::filesystem::path(rel);
-            fetched         = read_file(path);
-        }
-
-        if (!fetched) {
-            if (fallback.has_value()) {
-                append_escaped(output, *fallback, mode);
-                return { };
-            }
-            return std::unexpected(format_error(loc, info.open_tag, source,
-                std::format("<wm-fetch> failed to load '{}': {}", resolved_src,
-                    fetched.error()),
-                "Check the file path or URL, or add default=\"...\" as a "
-                "fallback."));
-        }
-
-        append_escaped(output, *fetched, mode);
-        return { };
-    }
-
-    std::expected<void, std::string> handle_iter_tags(const TagInfo& info,
-        const std::string& source, const std::string& file_name,
-        std::uint32_t base_line, std::size_t scope_id,
-        std::vector<RenderScope>& scopes, const RenderContext& ctx,
-        std::vector<RenderFrame>& frames)
-    {
-        const SourceLoc loc { file_name, base_line };
-        if (auto res = validate_allowed_attrs(
-                info.open_tag, source, loc, "wm-iter", ITER_TAG_ATTRS);
-            !res) {
-            return res;
-        }
-        if (auto res = validate_uint_attr(info.open_tag, source, loc, "wm-iter",
-                "limit", 0, std::size_t { 1000000 });
-            !res) {
-            return res;
-        }
-        const auto scope_opt = find_attribute(info.open_tag, source, "scope");
-        if (scope_opt.has_value() && *scope_opt != "page"
-            && *scope_opt != "site") {
-            return std::unexpected(format_error(loc, info.open_tag, source,
-                std::format("Invalid scope '{}' on <wm-iter type=\"tags\">.",
-                    *scope_opt),
-                "Expected scope=\"page\" or scope=\"site\"."));
-        }
-        const auto sort_opt = find_attribute(info.open_tag, source, "sort");
-        if (sort_opt.has_value() && !sort_opt->empty()
-            && std::ranges::find(ITER_TAG_SORTS, *sort_opt)
-                == ITER_TAG_SORTS.end()) {
-            const auto suggestion = closest_match(*sort_opt, ITER_TAG_SORTS);
-            std::string msg       = std::format(
-                "Invalid sort '{}' on <wm-iter type=\"tags\">.", *sort_opt);
-            if (suggestion.has_value()) {
-                msg.append(std::format(" Did you mean '{}'?", *suggestion));
-            }
-            return std::unexpected(format_error(loc, info.open_tag, source, msg,
-                std::format(
-                    "Expected one of: {}.", join_names(ITER_TAG_SORTS))));
-        }
-
-        if (!info.close_tag.has_value()) {
-            return std::unexpected(format_error(loc, info.open_tag, source,
-                "<wm-iter> has no closing </wm-iter> tag.",
-                "Place repeated content between <wm-iter ...> and "
-                "</wm-iter>."));
-        }
-        const std::uint32_t body_start = ts_node_end_byte(info.open_tag);
-        const std::uint32_t body_end   = ts_node_start_byte(*info.close_tag);
-        if (body_end < body_start) {
             return { };
         }
 
-        std::string base(
-            find_attribute(info.open_tag, source, "base").value_or("/tags"));
-        while (base.size() > 1 && base.back() == '/') {
-            base.pop_back();
-        }
-        const std::string_view scope_attr = scope_opt.value_or("");
-        const std::string_view sort_attr  = sort_opt.value_or("");
-
-        struct TagItem {
-            std::string display;
-            std::string slug;
-            std::size_t count = 1;
-        };
-        std::vector<TagItem> items;
-
-        const bool use_site = scope_attr == "site"
-            || scopes[scope_id].active_doc == nullptr
-            || !scopes[scope_id].active_doc->meta.contains("tags");
-
-        if (!use_site) {
-            const auto& raw = scopes[scope_id].active_doc->meta.at("tags");
-            std::unordered_map<std::string, bool> seen;
-            for (const std::string& t : split_tags(raw)) {
-                const std::string s = slugify(t);
-                if (!s.empty() && seen.emplace(s, true).second) {
-                    items.push_back(TagItem { t, s, 1 });
-                }
+        std::expected<void, std::string> handle_comp(
+            TSNode node, const TagInfo& info, const RenderFrame& frame)
+        {
+            const std::string_view source = frame.source;
+            const SourceLoc loc { frame.file_name, frame.base_line };
+            const auto src_attr = find_attribute(info.open_tag, source, "src");
+            if (!src_attr.has_value() || src_attr->empty()) {
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    "<wm-comp> is missing the required 'src' attribute.",
+                    "Pass a component path under src/comp/, e.g. <wm-comp "
+                    "src=\"/base.html\">."));
             }
-        } else {
-            std::unordered_map<std::string, std::size_t> by_slug;
-            for (const MarkdownDoc& doc : ctx.docs) {
-                const auto it = doc.meta.find("tags");
-                if (it == doc.meta.end()) {
+
+            const auto resolved = resolve_component(ctx.components, *src_attr);
+            if (!resolved.has_value()) {
+                const auto norm = normalize_comp_key(*src_attr);
+                std::string expected_path;
+                if (norm.has_value()) {
+                    expected_path = "src/comp/" + *norm;
+                    if (!std::filesystem::path(*norm).has_extension()) {
+                        expected_path.append(".html");
+                    }
+                }
+                const std::string msg  = expected_path.empty()
+                    ? std::format("Component not found: '{}'.", *src_attr)
+                    : std::format("Component not found: '{}' (expected {}).",
+                          *src_attr, expected_path);
+                const std::string hint = expected_path.empty()
+                    ? "Check the src=\"...\" path; components live under "
+                      "src/comp/."
+                    : std::format(
+                          "Create {} or check the path passed to src=\"...\".",
+                          expected_path);
+                return std::unexpected(
+                    format_error(loc, info.open_tag, source, msg, hint));
+            }
+
+            const auto& [comp_key, comp_html] = *resolved;
+            const auto& parent_stack = scopes[frame.scope_id].comp_stack;
+            if (std::ranges::find(parent_stack, comp_key)
+                != parent_stack.end()) {
+                std::string chain;
+                for (const std::string& item : parent_stack) {
+                    chain.append(item);
+                    chain.append(" -> ");
+                }
+                chain.append(comp_key);
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    std::format("Circular component include: {}.", chain),
+                    "Remove one of the nested <wm-comp> calls to break the "
+                    "cycle."));
+            }
+
+            RenderScope child_scope;
+            child_scope.current_dir = scopes[frame.scope_id].current_dir;
+            child_scope.active_doc  = scopes[frame.scope_id].active_doc;
+            child_scope.slot_scope  = frame.scope_id;
+            child_scope.slot_file   = frame.file_name;
+            child_scope.comp_stack  = parent_stack;
+            child_scope.comp_stack.push_back(comp_key);
+
+            const SourceLoc tag_loc { frame.file_name,
+                frame.base_line + ts_node_start_point(info.open_tag).row };
+            for (const TagAttribute& attr :
+                collect_attributes(info.open_tag, source)) {
+                if (attr.name == "src") {
                     continue;
                 }
-                std::unordered_map<std::string, bool> seen_in_doc;
-                for (const std::string& t : split_tags(it->second)) {
-                    const std::string s = slugify(t);
-                    if (s.empty() || !seen_in_doc.emplace(s, true).second) {
+                auto expanded = expand_inline_meta(
+                    attr.value, scopes[frame.scope_id], tag_loc, ctx.warnings);
+                if (!expanded) {
+                    return std::unexpected(std::move(expanded.error()));
+                }
+                child_scope.comp_meta.emplace(
+                    std::string(attr.name), std::move(*expanded));
+            }
+
+            if (info.close_tag.has_value()) {
+                const std::uint32_t body_start
+                    = ts_node_end_byte(info.open_tag);
+                const std::uint32_t body_end
+                    = ts_node_start_byte(*info.close_tag);
+                child_scope.slot_base_line
+                    = frame.base_line + ts_node_end_point(info.open_tag).row;
+
+                std::vector<std::pair<std::uint32_t, std::uint32_t>>
+                    slot_ranges;
+                const std::uint32_t child_count = ts_node_child_count(node);
+                for (std::uint32_t i = 0; i < child_count; ++i) {
+                    const TSNode ch = ts_node_child(node, i);
+                    if (std::string_view(ts_node_type(ch)) != "element") {
                         continue;
                     }
-                    if (const auto found = by_slug.find(s);
-                        found != by_slug.end()) {
-                        ++items[found->second].count;
-                    } else {
-                        by_slug.emplace(s, items.size());
-                        items.push_back(TagItem { t, s, 1 });
+                    const TagInfo ch_info = inspect_element(ch, source);
+                    if (classify_tag(ch_info.name) != TAG_SLOT) {
+                        continue;
+                    }
+                    if (auto res = validate_allowed_attrs(ch_info.open_tag,
+                            source, loc, "wm-slot", SLOT_ATTRS);
+                        !res) {
+                        return res;
+                    }
+                    const auto slot_name
+                        = find_attribute(ch_info.open_tag, source, "name");
+                    if (!slot_name.has_value() || slot_name->empty()) {
+                        return std::unexpected(
+                            format_error(loc, ch_info.open_tag, source,
+                                "<wm-slot> is missing the required 'name' "
+                                "attribute.",
+                                "Provide a slot name, e.g. <wm-slot "
+                                "name=\"head\">...</wm-slot>."));
+                    }
+                    if (!ch_info.close_tag.has_value()) {
+                        return std::unexpected(format_error(loc,
+                            ch_info.open_tag, source,
+                            "<wm-slot> has no closing </wm-slot> tag.",
+                            "Wrap slot content between <wm-slot name=\"...\"> "
+                            "and </wm-slot>."));
+                    }
+                    const std::uint32_t ss = ts_node_end_byte(ch_info.open_tag);
+                    const std::uint32_t se
+                        = ts_node_start_byte(*ch_info.close_tag);
+                    if (se >= ss) {
+                        auto& entry
+                            = child_scope.named_slots[std::string(*slot_name)];
+                        if (entry.html.empty()) {
+                            entry.base_line = frame.base_line
+                                + ts_node_end_point(ch_info.open_tag).row;
+                        }
+                        entry.html.append(source.data() + ss, se - ss);
+                    }
+                    slot_ranges.emplace_back(
+                        ts_node_start_byte(ch), ts_node_end_byte(ch));
+                }
+
+                if (body_end >= body_start) {
+                    std::uint32_t cursor = body_start;
+                    for (const auto& [rs, re] : slot_ranges) {
+                        if (rs > cursor) {
+                            child_scope.slot_html.append(
+                                source.data() + cursor, rs - cursor);
+                        }
+                        cursor = re;
+                    }
+                    if (body_end > cursor) {
+                        child_scope.slot_html.append(
+                            source.data() + cursor, body_end - cursor);
                     }
                 }
             }
-            if (sort_attr == "-tag_count" || sort_attr == "-count") {
-                std::ranges::stable_sort(
-                    items, [](const TagItem& a, const TagItem& b) {
-                        return a.count != b.count ? a.count > b.count
-                                                  : a.slug < b.slug;
-                    });
-            } else if (sort_attr == "tag_count" || sort_attr == "count") {
-                std::ranges::stable_sort(
-                    items, [](const TagItem& a, const TagItem& b) {
-                        return a.count != b.count ? a.count < b.count
-                                                  : a.slug < b.slug;
-                    });
-            } else if (sort_attr == "-tag" || sort_attr == "-slug") {
-                std::ranges::sort(
-                    items, [](const TagItem& a, const TagItem& b) {
-                        return a.slug > b.slug;
-                    });
-            } else {
-                std::ranges::sort(
-                    items, [](const TagItem& a, const TagItem& b) {
-                        return a.slug < b.slug;
-                    });
-            }
-        }
 
-        const std::size_t limit
-            = parse_size_attr(info.open_tag, source, "limit", 0);
-        if (limit > 0 && items.size() > limit) {
-            items.resize(limit);
-        }
-
-        const std::uint32_t body_line
-            = base_line + ts_node_end_point(info.open_tag).row;
-        const std::string body(
-            source.data() + body_start, body_end - body_start);
-
-        for (auto it = items.rbegin(); it != items.rend(); ++it) {
-            RenderScope iter_scope            = scopes[scope_id];
-            const std::string tag_url         = base + "/" + it->slug + "/";
-            iter_scope.comp_meta["tag"]       = it->display;
-            iter_scope.comp_meta["tag_slug"]  = it->slug;
-            iter_scope.comp_meta["tag_url"]   = tag_url;
-            iter_scope.comp_meta["tag_count"] = std::to_string(it->count);
-            const std::size_t iter_id         = scopes.size();
-            scopes.push_back(std::move(iter_scope));
-            frames.push_back(make_frame(body, iter_id, file_name, body_line));
-        }
-        return { };
-    }
-
-    std::expected<void, std::string> handle_iter_tag(const TagInfo& info,
-        const std::string& source, const std::string& file_name,
-        std::uint32_t base_line, std::size_t scope_id,
-        std::vector<RenderScope>& scopes, const RenderContext& ctx,
-        std::vector<RenderFrame>& frames)
-    {
-        const SourceLoc loc { file_name, base_line };
-        const auto type_attr = find_attribute(info.open_tag, source, "type");
-        if (type_attr.has_value()) {
-            if (*type_attr == "tags") {
-                return handle_iter_tags(info, source, file_name, base_line,
-                    scope_id, scopes, ctx, frames);
-            }
-            if (*type_attr != "files") {
-                return std::unexpected(format_error(loc, info.open_tag, source,
-                    std::format("Invalid type '{}' on <wm-iter>.", *type_attr),
-                    "Expected type=\"files\" (default) or type=\"tags\"."));
-            }
-        }
-
-        if (auto res = validate_allowed_attrs(info.open_tag, source, loc,
-                "wm-iter", ITER_FILE_ATTRS,
-                "Allowed attributes for <wm-iter>: type, src, depth, accept, "
-                "ignore, sort, limit, paginate (use type=\"tags\" for "
-                "scope/base).");
-            !res) {
-            return res;
-        }
-        if (auto res = validate_uint_attr(
-                info.open_tag, source, loc, "wm-iter", "depth", 0, 64);
-            !res) {
-            return res;
-        }
-        if (auto res = validate_uint_attr(info.open_tag, source, loc, "wm-iter",
-                "limit", 0, std::size_t { 1000000 });
-            !res) {
-            return res;
-        }
-        if (auto res = validate_uint_attr(info.open_tag, source, loc, "wm-iter",
-                "paginate", 1, std::size_t { 1000000 });
-            !res) {
-            return res;
-        }
-
-        if (!info.close_tag.has_value()) {
-            return std::unexpected(format_error(loc, info.open_tag, source,
-                "<wm-iter> has no closing </wm-iter> tag.",
-                "Place repeated content between <wm-iter ...> and "
-                "</wm-iter>."));
-        }
-        const std::uint32_t body_start = ts_node_end_byte(info.open_tag);
-        const std::uint32_t body_end   = ts_node_start_byte(*info.close_tag);
-        if (body_end < body_start) {
+            const std::size_t child_id = scopes.size();
+            scopes.push_back(std::move(child_scope));
+            frames.push_back(
+                make_frame(*comp_html, child_id, "src/comp/" + comp_key, 0));
             return { };
         }
 
-        const std::uint32_t body_line
-            = base_line + ts_node_end_point(info.open_tag).row;
-        const std::string body(
-            source.data() + body_start, body_end - body_start);
-        const auto matched
-            = select_iter_docs(ctx.docs, scopes[scope_id].current_dir,
-                info.open_tag, source, ctx.tag_filter, ctx.pagination);
+        std::expected<void, std::string> handle_fetch(
+            const TagInfo& info, const RenderFrame& frame)
+        {
+            const std::string_view source = frame.source;
+            const SourceLoc loc { frame.file_name, frame.base_line };
+            if (auto res = validate_allowed_attrs(
+                    info.open_tag, source, loc, "wm-fetch", FETCH_ATTRS);
+                !res) {
+                return res;
+            }
+            if (auto res = validate_bool_attr(
+                    info.open_tag, source, loc, "wm-fetch", "escape");
+                !res) {
+                return res;
+            }
+            const auto src_attr = find_attribute(info.open_tag, source, "src");
+            if (!src_attr.has_value() || src_attr->empty()) {
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    "<wm-fetch> is missing the required 'src' attribute.",
+                    "Provide a file path relative to the site root or an "
+                    "http(s):// URL."));
+            }
 
-        for (auto it = matched.rbegin(); it != matched.rend(); ++it) {
-            RenderScope iter_scope    = scopes[scope_id];
-            iter_scope.active_doc     = *it;
-            const std::size_t iter_id = scopes.size();
-            scopes.push_back(std::move(iter_scope));
-            frames.push_back(make_frame(body, iter_id, file_name, body_line));
+            const SourceLoc tag_loc { frame.file_name,
+                frame.base_line + ts_node_start_point(info.open_tag).row };
+            auto resolved_res = expand_inline_meta(
+                *src_attr, scopes[frame.scope_id], tag_loc, ctx.warnings);
+            if (!resolved_res) {
+                return std::unexpected(std::move(resolved_res.error()));
+            }
+            const std::string resolved_src = std::move(*resolved_res);
+            const auto fallback
+                = find_attribute(info.open_tag, source, "default");
+            const auto esc_attr
+                = find_attribute(info.open_tag, source, "escape");
+            const EscapeMode mode
+                = (esc_attr.has_value() && *esc_attr == "true") ? ESCAPE_HTML
+                                                                : ESCAPE_NONE;
+
+            std::expected<std::string, std::string> fetched;
+            if (resolved_src.starts_with("http://")
+                || resolved_src.starts_with("https://")) {
+                fetched = fetch_url(resolved_src);
+            } else {
+                std::string_view rel(resolved_src);
+                while (!rel.empty()
+                    && (rel.front() == '/' || rel.front() == '\\')) {
+                    rel.remove_prefix(1);
+                }
+                const auto rel_path
+                    = std::filesystem::path(rel).lexically_normal();
+                bool escapes = rel_path.empty() || rel_path.is_absolute();
+                if (!escapes) {
+                    for (const auto& part : rel_path) {
+                        if (part == "..") {
+                            escapes = true;
+                            break;
+                        }
+                    }
+                }
+                std::error_code ec;
+                const auto base_dir
+                    = std::filesystem::weakly_canonical(ctx.input_dir, ec);
+                const auto candidate = std::filesystem::weakly_canonical(
+                    base_dir / rel_path, ec);
+                if (!escapes && (ec || !is_path_within(candidate, base_dir))) {
+                    escapes = true;
+                }
+                if (escapes) {
+                    return std::unexpected(format_error(loc, info.open_tag,
+                        source,
+                        std::format("<wm-fetch> path '{}' escapes the site "
+                                    "root directory.",
+                            resolved_src),
+                        "Use a relative path inside the site directory, e.g. "
+                        "src=\"static/logo.svg\"."));
+                }
+                fetched = read_file(candidate);
+            }
+
+            if (!fetched) {
+                if (fallback.has_value()) {
+                    append_escaped(output, *fallback, mode);
+                    return { };
+                }
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    std::format("<wm-fetch> failed to load '{}': {}",
+                        resolved_src, fetched.error()),
+                    "Check the file path or URL, or add default=\"...\" as a "
+                    "fallback."));
+            }
+
+            append_escaped(output, *fetched, mode);
+            return { };
         }
-        return { };
-    }
+
+        std::expected<void, std::string> handle_iter_tags(
+            const TagInfo& info, const RenderFrame& frame)
+        {
+            const std::string_view source = frame.source;
+            const SourceLoc loc { frame.file_name, frame.base_line };
+            if (auto res = validate_allowed_attrs(
+                    info.open_tag, source, loc, "wm-iter", ITER_TAG_ATTRS);
+                !res) {
+                return res;
+            }
+            const auto limit_res = validate_uint_attr(info.open_tag, source,
+                loc, "wm-iter", "limit", 0, std::size_t { 1000000 }, 0);
+            if (!limit_res) {
+                return std::unexpected(limit_res.error());
+            }
+            const auto scope_opt
+                = find_attribute(info.open_tag, source, "scope");
+            if (scope_opt.has_value() && *scope_opt != "page"
+                && *scope_opt != "site") {
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    std::format(
+                        "Invalid scope '{}' on <wm-iter type=\"tags\">.",
+                        *scope_opt),
+                    "Expected scope=\"page\" or scope=\"site\"."));
+            }
+            const auto sort_opt = find_attribute(info.open_tag, source, "sort");
+            if (sort_opt.has_value() && !sort_opt->empty()
+                && std::ranges::find(ITER_TAG_SORTS, *sort_opt)
+                    == ITER_TAG_SORTS.end()) {
+                const auto suggestion
+                    = closest_match(*sort_opt, ITER_TAG_SORTS);
+                std::string msg = std::format(
+                    "Invalid sort '{}' on <wm-iter type=\"tags\">.", *sort_opt);
+                if (suggestion.has_value()) {
+                    msg.append(std::format(" Did you mean '{}'?", *suggestion));
+                }
+                return std::unexpected(
+                    format_error(loc, info.open_tag, source, msg,
+                        std::format("Expected one of: {}.",
+                            join_names(ITER_TAG_SORTS))));
+            }
+
+            if (!info.close_tag.has_value()) {
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    "<wm-iter> has no closing </wm-iter> tag.",
+                    "Place repeated content between <wm-iter ...> and "
+                    "</wm-iter>."));
+            }
+            const std::uint32_t body_start = ts_node_end_byte(info.open_tag);
+            const std::uint32_t body_end = ts_node_start_byte(*info.close_tag);
+            if (body_end < body_start) {
+                return { };
+            }
+
+            std::string base(find_attribute(info.open_tag, source, "base")
+                    .value_or("/tags"));
+            while (base.size() > 1 && base.back() == '/') {
+                base.pop_back();
+            }
+            const std::string_view scope_attr = scope_opt.value_or("");
+            const std::string_view sort_attr  = sort_opt.value_or("");
+
+            std::vector<TagSummary> items;
+            const bool use_site = scope_attr == "site"
+                || (scope_attr.empty()
+                    && scopes[frame.scope_id].active_doc == nullptr);
+
+            if (!use_site) {
+                if (scopes[frame.scope_id].active_doc != nullptr) {
+                    const auto it
+                        = scopes[frame.scope_id].active_doc->meta.find("tags");
+                    if (it != scopes[frame.scope_id].active_doc->meta.end()) {
+                        std::unordered_map<std::string, bool> seen;
+                        for (const std::string& t : split_tags(it->second)) {
+                            const std::string s = slugify(t);
+                            if (!s.empty() && seen.emplace(s, true).second) {
+                                items.push_back(TagSummary { t, s, 1 });
+                            }
+                        }
+                    }
+                }
+            } else {
+                items = collect_site_tags(ctx.docs);
+                if (sort_attr == "-tag_count" || sort_attr == "-count") {
+                    std::ranges::stable_sort(
+                        items, [](const TagSummary& a, const TagSummary& b) {
+                            return a.count != b.count ? a.count > b.count
+                                                      : a.slug < b.slug;
+                        });
+                } else if (sort_attr == "tag_count" || sort_attr == "count") {
+                    std::ranges::stable_sort(
+                        items, [](const TagSummary& a, const TagSummary& b) {
+                            return a.count != b.count ? a.count < b.count
+                                                      : a.slug < b.slug;
+                        });
+                } else if (sort_attr == "-tag" || sort_attr == "-slug") {
+                    std::ranges::sort(
+                        items, [](const TagSummary& a, const TagSummary& b) {
+                            return a.slug > b.slug;
+                        });
+                }
+            }
+
+            if (*limit_res > 0 && items.size() > *limit_res) {
+                items.resize(*limit_res);
+            }
+
+            const std::uint32_t body_line
+                = frame.base_line + ts_node_end_point(info.open_tag).row;
+            const std::string body(
+                source.data() + body_start, body_end - body_start);
+
+            for (auto it = items.rbegin(); it != items.rend(); ++it) {
+                RenderScope iter_scope            = scopes[frame.scope_id];
+                iter_scope.comp_meta["tag"]       = it->display;
+                iter_scope.comp_meta["tag_slug"]  = it->slug;
+                iter_scope.comp_meta["tag_url"]   = base + "/" + it->slug + "/";
+                iter_scope.comp_meta["tag_count"] = std::to_string(it->count);
+                const std::size_t iter_id         = scopes.size();
+                scopes.push_back(std::move(iter_scope));
+                frames.push_back(
+                    make_frame(body, iter_id, frame.file_name, body_line));
+            }
+            return { };
+        }
+
+        std::expected<void, std::string> handle_iter(
+            const TagInfo& info, const RenderFrame& frame)
+        {
+            const std::string_view source = frame.source;
+            const SourceLoc loc { frame.file_name, frame.base_line };
+            const auto type_attr
+                = find_attribute(info.open_tag, source, "type");
+            if (type_attr.has_value()) {
+                if (*type_attr == "tags") {
+                    return handle_iter_tags(info, frame);
+                }
+                if (*type_attr != "files") {
+                    return std::unexpected(format_error(loc, info.open_tag,
+                        source,
+                        std::format(
+                            "Invalid type '{}' on <wm-iter>.", *type_attr),
+                        "Expected type=\"files\" (default) or type=\"tags\"."));
+                }
+            }
+
+            if (auto res = validate_allowed_attrs(info.open_tag, source, loc,
+                    "wm-iter", ITER_FILE_ATTRS,
+                    "Allowed attributes for <wm-iter>: type, src, depth, "
+                    "accept, ignore, sort, limit, paginate (use type=\"tags\" "
+                    "for scope/base).");
+                !res) {
+                return res;
+            }
+            if (auto res = validate_uint_attr(
+                    info.open_tag, source, loc, "wm-iter", "depth", 0, 64, 1);
+                !res) {
+                return std::unexpected(res.error());
+            }
+            if (auto res = validate_uint_attr(info.open_tag, source, loc,
+                    "wm-iter", "limit", 0, std::size_t { 1000000 }, 0);
+                !res) {
+                return std::unexpected(res.error());
+            }
+            if (auto res = validate_uint_attr(info.open_tag, source, loc,
+                    "wm-iter", "paginate", 1, std::size_t { 1000000 }, 0);
+                !res) {
+                return std::unexpected(res.error());
+            }
+
+            if (!info.close_tag.has_value()) {
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    "<wm-iter> has no closing </wm-iter> tag.",
+                    "Place repeated content between <wm-iter ...> and "
+                    "</wm-iter>."));
+            }
+            const std::uint32_t body_start = ts_node_end_byte(info.open_tag);
+            const std::uint32_t body_end = ts_node_start_byte(*info.close_tag);
+            if (body_end < body_start) {
+                return { };
+            }
+
+            const std::uint32_t body_line
+                = frame.base_line + ts_node_end_point(info.open_tag).row;
+            const std::string body(
+                source.data() + body_start, body_end - body_start);
+            const auto matched
+                = select_iter_docs(ctx.docs, scopes[frame.scope_id].current_dir,
+                    info.open_tag, source, ctx.tag_filter, ctx.pagination);
+
+            for (auto it = matched.rbegin(); it != matched.rend(); ++it) {
+                RenderScope iter_scope    = scopes[frame.scope_id];
+                iter_scope.active_doc     = *it;
+                const std::size_t iter_id = scopes.size();
+                scopes.push_back(std::move(iter_scope));
+                frames.push_back(
+                    make_frame(body, iter_id, frame.file_name, body_line));
+            }
+            return { };
+        }
+
+        std::expected<std::string, std::string> run()
+        {
+            while (!frames.empty()) {
+                RenderFrame& frame = frames.back();
+
+                if (frame.nodes.empty()) {
+                    flush_verbatim(
+                        frame, static_cast<std::uint32_t>(frame.source.size()));
+                    if (frame.wrap_quote != '\0') {
+                        output.push_back(frame.wrap_quote);
+                    }
+                    frames.pop_back();
+                    continue;
+                }
+
+                const TSNode node = frame.nodes.back();
+                frame.nodes.pop_back();
+
+                const std::uint32_t start   = ts_node_start_byte(node);
+                const std::uint32_t end     = ts_node_end_byte(node);
+                const std::string_view type = ts_node_type(node);
+                const SourceLoc loc { frame.file_name, frame.base_line };
+
+                if (type == "element") {
+                    const TagInfo info = inspect_element(node, frame.source);
+                    const TagKind kind = classify_tag(info.name);
+
+                    if (kind == TAG_NONE && info.name.starts_with("wm-")) {
+                        const auto suggestion
+                            = closest_match(info.name, ALL_WM_TAGS);
+                        std::string msg
+                            = std::format("Unknown tag <{}>.", info.name);
+                        if (suggestion.has_value()) {
+                            msg.append(std::format(
+                                " Did you mean <{}>?", *suggestion));
+                        }
+                        return std::unexpected(
+                            format_error(loc, info.open_tag, frame.source, msg,
+                                std::format("Valid tags: {}.",
+                                    join_names(ALL_WM_TAGS))));
+                    }
+                    if (kind == TAG_ELSE) {
+                        return std::unexpected(format_error(loc, info.open_tag,
+                            frame.source,
+                            "<wm-else> can only be used inside <wm-if>.",
+                            "Place <wm-else>...</wm-else> directly inside a "
+                            "<wm-if> block."));
+                    }
+                    if (kind == TAG_SLOT) {
+                        return std::unexpected(format_error(loc, info.open_tag,
+                            frame.source,
+                            "<wm-slot> can only be used directly inside "
+                            "<wm-comp>.",
+                            "Place <wm-slot name=\"...\">...</wm-slot> as a "
+                            "direct child of <wm-comp>."));
+                    }
+
+                    if (kind != TAG_NONE) {
+                        flush_verbatim(frame, start);
+                        frame.cursor = end;
+
+                        switch (kind) {
+                        case TAG_MD:
+                            if (auto res = validate_allowed_attrs(info.open_tag,
+                                    frame.source, loc, "wm-md", NO_ATTRS);
+                                !res) {
+                                return std::unexpected(std::move(res.error()));
+                            }
+                            if (scopes[frame.scope_id].active_doc != nullptr) {
+                                output.append(
+                                    scopes[frame.scope_id].active_doc->html);
+                            }
+                            break;
+                        case TAG_TOC:
+                            if (auto res
+                                = emit_toc(output, scopes[frame.scope_id],
+                                    info.open_tag, frame.source, loc);
+                                !res) {
+                                return std::unexpected(std::move(res.error()));
+                            }
+                            break;
+                        case TAG_META:
+                            if (auto res = emit_meta_lookup(output,
+                                    scopes[frame.scope_id], info.open_tag,
+                                    frame.source, loc, ctx.escape_mode,
+                                    ctx.warnings);
+                                !res) {
+                                return std::unexpected(std::move(res.error()));
+                            }
+                            break;
+                        case TAG_GETENV:
+                            if (auto res = emit_env_lookup(output,
+                                    info.open_tag, frame.source, loc,
+                                    ctx.escape_mode, ctx.warnings);
+                                !res) {
+                                return std::unexpected(std::move(res.error()));
+                            }
+                            break;
+                        case TAG_FETCH:
+                            if (auto res = handle_fetch(info, frame); !res) {
+                                return std::unexpected(std::move(res.error()));
+                            }
+                            break;
+                        case TAG_COMP_BODY: {
+                            if (auto res = validate_allowed_attrs(info.open_tag,
+                                    frame.source, loc, "wm-comp-body",
+                                    SLOT_ATTRS);
+                                !res) {
+                                return std::unexpected(std::move(res.error()));
+                            }
+                            const auto slot_name = find_attribute(
+                                info.open_tag, frame.source, "name");
+                            const auto& cur_scope = scopes[frame.scope_id];
+                            if (slot_name.has_value() && !slot_name->empty()) {
+                                const auto it = cur_scope.named_slots.find(
+                                    std::string(*slot_name));
+                                if (it != cur_scope.named_slots.end()
+                                    && !it->second.html.empty()) {
+                                    frames.push_back(make_frame(it->second.html,
+                                        cur_scope.slot_scope,
+                                        cur_scope.slot_file,
+                                        it->second.base_line));
+                                }
+                            } else if (!cur_scope.slot_html.empty()) {
+                                frames.push_back(make_frame(cur_scope.slot_html,
+                                    cur_scope.slot_scope, cur_scope.slot_file,
+                                    cur_scope.slot_base_line));
+                            }
+                            break;
+                        }
+                        case TAG_IF:
+                            if (auto res = handle_if(node, info, frame); !res) {
+                                return std::unexpected(std::move(res.error()));
+                            }
+                            break;
+                        case TAG_COMP:
+                            if (auto res = handle_comp(node, info, frame);
+                                !res) {
+                                return std::unexpected(std::move(res.error()));
+                            }
+                            break;
+                        case TAG_ITER:
+                            if (auto res = handle_iter(info, frame); !res) {
+                                return std::unexpected(std::move(res.error()));
+                            }
+                            break;
+                        default: break;
+                        }
+                        continue;
+                    }
+                }
+
+                if (type == "quoted_attribute_value") {
+                    const std::string_view raw = node_text(node, frame.source);
+                    if (raw.size() >= 2
+                        && raw.find(WM_TAG_PREFIX) != std::string_view::npos) {
+                        flush_verbatim(frame, start);
+                        frame.cursor     = end;
+                        const char quote = raw.front();
+                        const std::uint32_t bl
+                            = frame.base_line + ts_node_start_point(node).row;
+                        output.push_back(quote);
+                        frames.push_back(make_frame(
+                            std::string(raw.substr(1, raw.size() - 2)),
+                            frame.scope_id, frame.file_name, bl, quote));
+                        continue;
+                    }
+                }
+
+                if (type == "raw_text") {
+                    const std::string_view raw = node_text(node, frame.source);
+                    if (raw.find(WM_TAG_PREFIX) != std::string_view::npos) {
+                        flush_verbatim(frame, start);
+                        frame.cursor = end;
+                        const std::uint32_t bl
+                            = frame.base_line + ts_node_start_point(node).row;
+                        frames.push_back(make_frame(std::string(raw),
+                            frame.scope_id, frame.file_name, bl));
+                        continue;
+                    }
+                }
+
+                const std::uint32_t child_count = ts_node_child_count(node);
+                for (std::uint32_t i = child_count; i > 0; --i) {
+                    frame.nodes.push_back(ts_node_child(node, i - 1));
+                }
+            }
+
+            return output;
+        }
+    };
 
 } // namespace
 
@@ -1727,9 +1926,7 @@ PaginationSpec inspect_pagination(
     std::string_view html, const RenderContext& ctx)
 {
     PaginationSpec spec;
-    TSParser* parser = thread_html_parser();
-    std::unique_ptr<TSTree, TreeDeleter> tree(ts_parser_parse_string(
-        parser, nullptr, html.data(), static_cast<std::uint32_t>(html.size())));
+    auto tree = parse_html_tree(html);
     if (!tree) {
         return spec;
     }
@@ -1768,220 +1965,16 @@ PaginationSpec inspect_pagination(
 std::expected<std::string, std::string> render_html_template(
     std::string_view html, const RenderContext& ctx)
 {
-    std::string output;
-    output.reserve(html.size());
+    TemplateVm vm { ctx, { }, { }, { } };
+    vm.output.reserve(html.size());
 
-    std::vector<RenderScope> scopes;
     RenderScope root_scope;
     root_scope.current_dir = ctx.current_dir;
     root_scope.active_doc  = ctx.active_doc;
-    scopes.push_back(std::move(root_scope));
+    vm.scopes.push_back(std::move(root_scope));
+    vm.frames.push_back(make_frame(std::string(html), 0, ctx.source_name, 0));
 
-    std::vector<RenderFrame> frames;
-    frames.push_back(make_frame(std::string(html), 0, ctx.source_name, 0));
-
-    while (!frames.empty()) {
-        auto& frame = frames.back();
-
-        if (frame.nodes.empty()) {
-            flush_verbatim(
-                output, frame, static_cast<std::uint32_t>(frame.source.size()));
-            if (frame.wrap_quote != '\0') {
-                output.push_back(frame.wrap_quote);
-            }
-            frames.pop_back();
-            continue;
-        }
-
-        const TSNode node = frame.nodes.back();
-        frame.nodes.pop_back();
-
-        const std::uint32_t start   = ts_node_start_byte(node);
-        const std::uint32_t end     = ts_node_end_byte(node);
-        const std::string_view type = ts_node_type(node);
-        const std::size_t scope_id  = frame.scope_id;
-        const SourceLoc loc { frame.file_name, frame.base_line };
-
-        if (type == "element") {
-            const TagInfo info = inspect_element(node, frame.source);
-            const TagKind kind = classify_tag(info.name);
-
-            if (kind == TAG_NONE && info.name.starts_with("wm-")) {
-                const auto suggestion = closest_match(info.name, ALL_WM_TAGS);
-                std::string msg = std::format("Unknown tag <{}>.", info.name);
-                if (suggestion.has_value()) {
-                    msg.append(std::format(" Did you mean <{}>?", *suggestion));
-                }
-                return std::unexpected(format_error(loc, info.open_tag,
-                    frame.source, msg,
-                    std::format("Valid tags: {}.", join_names(ALL_WM_TAGS))));
-            }
-            if (kind == TAG_ELSE) {
-                return std::unexpected(format_error(loc, info.open_tag,
-                    frame.source, "<wm-else> can only be used inside <wm-if>.",
-                    "Place <wm-else>...</wm-else> directly inside a <wm-if> "
-                    "block."));
-            }
-            if (kind == TAG_SLOT) {
-                return std::unexpected(
-                    format_error(loc, info.open_tag, frame.source,
-                        "<wm-slot> can only be used directly inside <wm-comp>.",
-                        "Place <wm-slot name=\"...\">...</wm-slot> as a direct "
-                        "child of <wm-comp>."));
-            }
-
-            if (kind != TAG_NONE) {
-                flush_verbatim(output, frame, start);
-                frame.cursor = end;
-
-                switch (kind) {
-                case TAG_MD:
-                    if (auto res = validate_allowed_attrs(info.open_tag,
-                            frame.source, loc, "wm-md", NO_ATTRS);
-                        !res) {
-                        return std::unexpected(std::move(res.error()));
-                    }
-                    if (scopes[scope_id].active_doc != nullptr) {
-                        output.append(scopes[scope_id].active_doc->html);
-                    }
-                    break;
-                case TAG_TOC:
-                    if (auto res = emit_toc(output, scopes[scope_id],
-                            info.open_tag, frame.source, loc);
-                        !res) {
-                        return std::unexpected(std::move(res.error()));
-                    }
-                    break;
-                case TAG_META:
-                    if (auto res = emit_meta_lookup(output, scopes[scope_id],
-                            info.open_tag, frame.source, loc, ctx.escape_mode,
-                            ctx.warnings);
-                        !res) {
-                        return std::unexpected(std::move(res.error()));
-                    }
-                    break;
-                case TAG_GETENV:
-                    if (auto res = emit_env_lookup(output, info.open_tag,
-                            frame.source, loc, ctx.escape_mode, ctx.warnings);
-                        !res) {
-                        return std::unexpected(std::move(res.error()));
-                    }
-                    break;
-                case TAG_FETCH:
-                    if (auto res = handle_fetch_tag(output, info, frame.source,
-                            frame.file_name, frame.base_line, scopes[scope_id],
-                            ctx);
-                        !res) {
-                        return std::unexpected(std::move(res.error()));
-                    }
-                    break;
-                case TAG_COMP_BODY: {
-                    if (auto res = validate_allowed_attrs(info.open_tag,
-                            frame.source, loc, "wm-comp-body", SLOT_ATTRS);
-                        !res) {
-                        return std::unexpected(std::move(res.error()));
-                    }
-                    const auto slot_name
-                        = find_attribute(info.open_tag, frame.source, "name");
-                    const std::size_t slot_scope = scopes[scope_id].slot_scope;
-                    std::string slot_file        = scopes[scope_id].slot_file;
-                    if (slot_name.has_value() && !slot_name->empty()) {
-                        const auto it = scopes[scope_id].named_slots.find(
-                            std::string(*slot_name));
-                        if (it != scopes[scope_id].named_slots.end()
-                            && !it->second.html.empty()) {
-                            std::string html_copy       = it->second.html;
-                            const std::uint32_t line_no = it->second.base_line;
-                            frames.push_back(make_frame(std::move(html_copy),
-                                slot_scope, std::move(slot_file), line_no));
-                        }
-                    } else if (!scopes[scope_id].slot_html.empty()) {
-                        std::string slot_copy = scopes[scope_id].slot_html;
-                        const std::uint32_t slot_line
-                            = scopes[scope_id].slot_base_line;
-                        frames.push_back(make_frame(std::move(slot_copy),
-                            slot_scope, std::move(slot_file), slot_line));
-                    }
-                    break;
-                }
-                case TAG_IF: {
-                    const std::string fn       = frame.file_name;
-                    const std::uint32_t bl     = frame.base_line;
-                    const std::string src_copy = frame.source;
-                    if (auto res = handle_if_tag(node, info, src_copy, fn, bl,
-                            scope_id, scopes, ctx, frames);
-                        !res) {
-                        return std::unexpected(std::move(res.error()));
-                    }
-                    break;
-                }
-                case TAG_COMP: {
-                    const std::string fn       = frame.file_name;
-                    const std::uint32_t bl     = frame.base_line;
-                    const std::string src_copy = frame.source;
-                    if (auto res = handle_comp_tag(node, info, src_copy, fn, bl,
-                            scope_id, scopes, ctx, frames);
-                        !res) {
-                        return std::unexpected(std::move(res.error()));
-                    }
-                    break;
-                }
-                case TAG_ITER: {
-                    const std::string fn       = frame.file_name;
-                    const std::uint32_t bl     = frame.base_line;
-                    const std::string src_copy = frame.source;
-                    if (auto res = handle_iter_tag(info, src_copy, fn, bl,
-                            scope_id, scopes, ctx, frames);
-                        !res) {
-                        return std::unexpected(std::move(res.error()));
-                    }
-                    break;
-                }
-                default: break;
-                }
-                continue;
-            }
-        }
-
-        if (type == "quoted_attribute_value") {
-            const std::string_view raw = node_text(node, frame.source);
-            if (raw.size() >= 2
-                && raw.find(WM_TAG_PREFIX) != std::string_view::npos) {
-                flush_verbatim(output, frame, start);
-                frame.cursor         = end;
-                const char quote     = raw.front();
-                const std::string fn = frame.file_name;
-                const std::uint32_t bl
-                    = frame.base_line + ts_node_start_point(node).row;
-                std::string inner(raw.substr(1, raw.size() - 2));
-                output.push_back(quote);
-                frames.push_back(
-                    make_frame(std::move(inner), scope_id, fn, bl, quote));
-                continue;
-            }
-        }
-
-        if (type == "raw_text") {
-            const std::string_view raw = node_text(node, frame.source);
-            if (raw.find(WM_TAG_PREFIX) != std::string_view::npos) {
-                flush_verbatim(output, frame, start);
-                frame.cursor         = end;
-                const std::string fn = frame.file_name;
-                const std::uint32_t bl
-                    = frame.base_line + ts_node_start_point(node).row;
-                frames.push_back(
-                    make_frame(std::string(raw), scope_id, fn, bl));
-                continue;
-            }
-        }
-
-        const std::uint32_t child_count = ts_node_child_count(node);
-        for (std::uint32_t i = child_count; i > 0; --i) {
-            frame.nodes.push_back(ts_node_child(node, i - 1));
-        }
-    }
-
-    return output;
+    return vm.run();
 }
 
 } // namespace wm

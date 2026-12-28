@@ -4,19 +4,21 @@
 #include <cmark-gfm-extension_api.h>
 #include <cmark-gfm.h>
 
+#include <algorithm>
 #include <array>
-#include <cctype>
 #include <cstddef>
 #include <cstdlib>
 #include <expected>
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -226,6 +228,26 @@ namespace {
         return out;
     }
 
+    constexpr bool is_ascii_space(unsigned char ch) noexcept
+    {
+        return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\v'
+            || ch == '\f';
+    }
+
+    constexpr bool is_ascii_alnum(unsigned char ch) noexcept
+    {
+        return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'Z')
+            || (ch >= 'a' && ch <= 'z');
+    }
+
+    constexpr char ascii_tolower(unsigned char ch) noexcept
+    {
+        if (ch >= 'A' && ch <= 'Z') {
+            return static_cast<char>(ch + ('a' - 'A'));
+        }
+        return static_cast<char>(ch);
+    }
+
     std::size_t count_words(std::string_view text) noexcept
     {
         std::size_t words = 0;
@@ -233,7 +255,7 @@ namespace {
         bool has_alnum    = false;
 
         for (const unsigned char ch : text) {
-            if (std::isspace(ch) != 0) {
+            if (is_ascii_space(ch)) {
                 if (in_word && has_alnum) {
                     ++words;
                 }
@@ -241,7 +263,7 @@ namespace {
                 has_alnum = false;
             } else {
                 in_word = true;
-                if (std::isalnum(ch) != 0) {
+                if (is_ascii_alnum(ch)) {
                     has_alnum = true;
                 }
             }
@@ -289,8 +311,8 @@ std::string slugify(std::string_view text)
     out.reserve(text.size());
     bool prev_dash = false;
     for (const unsigned char ch : text) {
-        if (std::isalnum(ch) != 0) {
-            out.push_back(static_cast<char>(std::tolower(ch)));
+        if (is_ascii_alnum(ch)) {
+            out.push_back(ascii_tolower(ch));
             prev_dash = false;
         } else if (ch == ' ' || ch == '-' || ch == '_' || ch == '/'
             || ch == '.') {
@@ -323,6 +345,37 @@ std::vector<std::string> split_tags(std::string_view raw)
         raw.remove_prefix(comma + 1);
     }
     return tags;
+}
+
+std::vector<TagSummary> collect_site_tags(std::span<const MarkdownDoc> docs)
+{
+    std::vector<TagSummary> items;
+    std::unordered_map<std::string, std::size_t> by_slug;
+
+    for (const MarkdownDoc& doc : docs) {
+        const auto it = doc.meta.find("tags");
+        if (it == doc.meta.end()) {
+            continue;
+        }
+        std::unordered_set<std::string> seen_in_doc;
+        for (const std::string& raw : split_tags(it->second)) {
+            const std::string s = slugify(raw);
+            if (s.empty() || !seen_in_doc.insert(s).second) {
+                continue;
+            }
+            if (const auto found = by_slug.find(s); found != by_slug.end()) {
+                ++items[found->second].count;
+            } else {
+                by_slug.emplace(s, items.size());
+                items.push_back(TagSummary { raw, s, 1 });
+            }
+        }
+    }
+
+    std::ranges::sort(items, [](const TagSummary& a, const TagSummary& b) {
+        return a.slug < b.slug;
+    });
+    return items;
 }
 
 FrontmatterResult parse_frontmatter(std::string_view raw)

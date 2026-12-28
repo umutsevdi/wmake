@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: linux-x86_64
+            ext: tar.gz
+            bin: wmake
+          - os: macos-latest
+            artifact: macos-arm64
+            ext: tar.gz
+            bin: wmake
+          - os: windows-latest
+            artifact: windows-x86_64
+            ext: zip
+            bin: wmake.exe
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install Ninja (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Install Ninja (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      - name: Configure & Build
+        run: |
+          cmake --preset release -DBUILD_TESTING=OFF
+          cmake --build --preset release --target wmake
+
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p dist
+          cp build/release/${{ matrix.bin }} LICENSE README.md dist/
+          tar -czf wmake-${{ github.ref_name }}-${{ matrix.artifact }}.tar.gz -C dist .
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build/release/${{ matrix.bin }}, LICENSE, README.md dist/
+          Compress-Archive -Path dist/* -DestinationPath wmake-${{ github.ref_name }}-${{ matrix.artifact }}.zip
+
+      - name: Upload Release Asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: wmake-${{ github.ref_name }}-${{ matrix.artifact }}.${{ matrix.ext }}

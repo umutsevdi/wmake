@@ -5,7 +5,7 @@
 
 #include <chrono>
 #include <condition_variable>
-#include <cstdlib>
+#include <cstdlib> // NOLINT(misc-include-cleaner) -- POSIX setenv/unsetenv
 #include <expected>
 #include <filesystem>
 #include <mutex>
@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -52,7 +53,7 @@ void set_test_env(const char* key, const char* value)
 #ifdef _WIN32
     _putenv_s(key, value);
 #else
-    setenv(key, value, 1);
+    setenv(key, value, 1); // NOLINT(misc-include-cleaner)
 #endif
 }
 
@@ -61,8 +62,41 @@ void unset_test_env(const char* key)
 #ifdef _WIN32
     _putenv_s(key, "");
 #else
-    unsetenv(key);
+    unsetenv(key); // NOLINT(misc-include-cleaner)
 #endif
+}
+
+wm::MarkdownDoc make_doc(std::string_view rel_path,
+    std::unordered_map<std::string, std::string> meta = { },
+    std::string html                                  = { })
+{
+    wm::MarkdownDoc doc;
+    doc.rel_path = rel_path;
+    doc.rel_dir  = doc.rel_path.parent_path();
+    if (doc.rel_dir.empty()) {
+        doc.rel_dir = ".";
+    }
+    doc.filename  = doc.rel_path.filename().string();
+    doc.slug      = doc.rel_path.stem().string();
+    auto html_rel = doc.rel_path;
+    html_rel.replace_extension(".html");
+    doc.url  = "/" + html_rel.generic_string();
+    doc.meta = std::move(meta);
+    doc.meta.try_emplace("url", doc.url);
+    doc.meta.try_emplace("slug", doc.slug);
+    doc.html = std::move(html);
+    return doc;
+}
+
+template <typename Pred> bool poll_until(Pred&& pred, int attempts = 40)
+{
+    for (int i = 0; i < attempts; ++i) {
+        if (pred()) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    return false;
 }
 
 } // namespace
@@ -88,27 +122,19 @@ TEST_CASE("constexpr glob_match and parse_frontmatter")
     CHECK(res.meta.at("desc") == "Simple intro");
     CHECK(res.meta.at("author") == "Umut");
     CHECK(res.body == "# Body\n");
+    CHECK(wm::slugify("Hello, World! 2026") == "hello-world-2026");
+    CHECK(wm::slugify("Caf\xC3\xA9 & C++") == "caf-c");
 }
 
 TEST_CASE("components: args, default and named slots, scoping, and errors")
 {
     SUBCASE("nested components, markdown context, and named slots")
     {
-        std::vector<wm::MarkdownDoc> docs;
-        wm::MarkdownDoc doc;
-        doc.rel_path = "blog/post.md";
-        doc.rel_dir  = "blog";
-        doc.filename = "post.md";
-        doc.slug     = "post";
-        doc.url      = "/blog/post.html";
-        doc.meta     = {
-            { "title", "Post Title" },
-            { "desc", "Post Desc" },
-            { "url", "/blog/post.html" },
-            { "slug", "post" },
+        const std::vector<wm::MarkdownDoc> docs {
+            make_doc("blog/post.md",
+                { { "title", "Post Title" }, { "desc", "Post Desc" } },
+                "<p>Body</p>"),
         };
-        doc.html = "<p>Body</p>";
-        docs.push_back(doc);
 
         wm::ComponentMap comps = {
             { "nav.html",
@@ -319,18 +345,13 @@ TEST_CASE("escaping, raw meta, wm-iter limit, wm-getenv, and wm-if")
 {
     SUBCASE("html escaping avoids double-escaping and supports raw")
     {
-        std::vector<wm::MarkdownDoc> docs;
-        wm::MarkdownDoc doc;
-        doc.rel_path = "blog/p.md";
-        doc.rel_dir  = "blog";
-        doc.filename = "p.md";
-        doc.slug     = "p";
-        doc.url      = "/blog/p.html";
-        doc.meta     = {
-            { "title", "R&D \"Notes\" <v1>" },
-            { "badge", "<b>OK</b>" },
+        const std::vector<wm::MarkdownDoc> docs {
+            make_doc("blog/p.md",
+                {
+                    { "title", "R&D \"Notes\" <v1>" },
+                    { "badge", "<b>OK</b>" },
+                }),
         };
-        docs.push_back(doc);
 
         wm::ComponentMap comps = {
             { "base.html",
@@ -352,22 +373,11 @@ TEST_CASE("escaping, raw meta, wm-iter limit, wm-getenv, and wm-if")
 
     SUBCASE("wm-iter limit applies after sorting")
     {
-        std::vector<wm::MarkdownDoc> docs;
-        for (const auto& [slug, date] :
-            std::vector<std::pair<std::string, std::string>> {
-                { "a", "2026-01-01" },
-                { "b", "2026-01-03" },
-                { "c", "2026-01-02" },
-            }) {
-            wm::MarkdownDoc d;
-            d.rel_path = "blog/" + slug + ".md";
-            d.rel_dir  = "blog";
-            d.filename = slug + ".md";
-            d.slug     = slug;
-            d.url      = "/blog/" + slug + ".html";
-            d.meta     = { { "slug", slug }, { "date", date } };
-            docs.push_back(std::move(d));
-        }
+        const std::vector<wm::MarkdownDoc> docs {
+            make_doc("blog/a.md", { { "date", "2026-01-01" } }),
+            make_doc("blog/b.md", { { "date", "2026-01-03" } }),
+            make_doc("blog/c.md", { { "date", "2026-01-02" } }),
+        };
 
         const wm::ComponentMap comps;
         const wm::RenderContext ctx { docs, comps, ".", nullptr };
@@ -380,20 +390,44 @@ TEST_CASE("escaping, raw meta, wm-iter limit, wm-getenv, and wm-if")
         CHECK(*rendered == "b,c,");
     }
 
+    SUBCASE("wm-iter type=tags on untagged doc does not fall back to site tags")
+    {
+        const std::vector<wm::MarkdownDoc> docs {
+            make_doc("blog/a.md", { { "tags", "alpha, beta" } }),
+            make_doc("blog/b.md"),
+        };
+        const wm::ComponentMap comps;
+        const wm::RenderContext ctx { docs, comps, "blog", &docs[1] };
+
+        const auto implicit_page = wm::render_html_template(
+            "<wm-iter type=\"tags\"><wm-meta key=\"tag\" /></wm-iter>", ctx);
+        REQUIRE(implicit_page.has_value());
+        CHECK(implicit_page->empty());
+
+        const auto explicit_page = wm::render_html_template(
+            "<wm-iter type=\"tags\" scope=\"page\"><wm-meta key=\"tag\" "
+            "/></wm-iter>",
+            ctx);
+        REQUIRE(explicit_page.has_value());
+        CHECK(explicit_page->empty());
+
+        const auto explicit_site = wm::render_html_template(
+            "<wm-iter type=\"tags\" scope=\"site\">[<wm-meta key=\"tag\" "
+            "/>]</wm-iter>",
+            ctx);
+        REQUIRE(explicit_site.has_value());
+        CHECK(*explicit_site == "[alpha][beta]");
+    }
+
     SUBCASE("wm-getenv and wm-if across page, comp, and env")
     {
         set_test_env("WM_TEST_ENV", "Release");
         unset_test_env("WM_TEST_MISSING");
 
-        std::vector<wm::MarkdownDoc> docs;
-        wm::MarkdownDoc doc;
-        doc.rel_path = "blog/post.md";
-        doc.rel_dir  = "blog";
-        doc.filename = "post.md";
-        doc.slug     = "post";
-        doc.url      = "/blog/post.html";
-        doc.meta     = { { "title", "C++ Guide" }, { "tags", "cpp, wmake" } };
-        docs.push_back(doc);
+        const std::vector<wm::MarkdownDoc> docs {
+            make_doc("blog/post.md",
+                { { "title", "C++ Guide" }, { "tags", "cpp, wmake" } }),
+        };
 
         wm::ComponentMap comps = {
             { "banner.html",
@@ -576,6 +610,16 @@ TEST_CASE("missing substitutions emit warnings without failing the build")
     CHECK(stats->warnings.size() == 3);
     CHECK(read_all(out / "index.html") == "<p></p><p>ok</p><span></span>");
     CHECK(read_all(out / "blog/p/index.html") == "<h1>Post</h1><p></p>");
+
+    write_file(site / "src/pages/broken.html",
+        "<p><wm-meta key=\"before_err\" /></p>"
+        "<wm-comp src=\"/does-not-exist.html\" />");
+
+    const auto failed = wm::build_site(opts);
+    REQUIRE_FALSE(failed.has_value());
+    CHECK(failed.error().message.find("Component not found")
+        != std::string::npos);
+    CHECK(failed.error().warnings.size() == 4);
 }
 
 TEST_CASE("heading anchors, wm-toc, reading_time, drafts, prev/next, "
@@ -726,13 +770,13 @@ TEST_CASE(
     CHECK(std::filesystem::exists(out / "old/index.html"));
 
     std::filesystem::remove(site / "src/pages/old.html");
-    write_file(out / "ghost/stale.html", "stale");
+    write_file(out / "external/keep.txt", "untouched");
 
     const auto second = wm::build_site(opts);
     REQUIRE(second.has_value());
-    CHECK(second->pruned_files == 2);
+    CHECK(second->pruned_files == 1);
     CHECK_FALSE(std::filesystem::exists(out / "old"));
-    CHECK_FALSE(std::filesystem::exists(out / "ghost"));
+    CHECK(read_all(out / "external/keep.txt") == "untouched");
 
     write_file(site / "package.json",
         R"({
@@ -748,6 +792,32 @@ TEST_CASE(
     REQUIRE(third.has_value());
     CHECK(read_all(out / "static/from-pre.txt") == "pre");
     CHECK(read_all(out / "from-post.txt") == "post");
+
+    opts.run_npm      = false;
+    const auto fourth = wm::build_site(opts);
+    REQUIRE(fourth.has_value());
+    CHECK(read_all(out / "from-post.txt") == "post");
+
+    SUBCASE("rejects unsafe output directories")
+    {
+        wm::BuildOptions bad_opts;
+        bad_opts.input_dir = site;
+        bad_opts.run_npm   = false;
+
+        bad_opts.output_dir = root.path;
+        CHECK_FALSE(wm::build_site(bad_opts).has_value());
+
+        bad_opts.output_dir = site / "src";
+        CHECK_FALSE(wm::build_site(bad_opts).has_value());
+
+        bad_opts.output_dir = site / "static";
+        CHECK_FALSE(wm::build_site(bad_opts).has_value());
+
+        const auto git_out = root.path / "other_repo";
+        write_file(git_out / ".git/HEAD", "ref: refs/heads/main\n");
+        bad_opts.output_dir = git_out;
+        CHECK_FALSE(wm::build_site(bad_opts).has_value());
+    }
 }
 
 TEST_CASE("init_project scaffolds and builds all embedded templates cleanly")
@@ -851,6 +921,17 @@ TEST_CASE("wm-fetch injects local files, HTTP URLs, and fallbacks")
     CHECK(
         failed.error().find("src/pages/index.html:2:1:") != std::string::npos);
 
+    write_file(root.path / "secret.txt", "top-secret");
+    const auto site_dir = root.path / "site";
+    std::filesystem::create_directories(site_dir);
+    const wm::RenderContext site_ctx { docs, comps, ".", nullptr, nullptr,
+        wm::ESCAPE_HTML, "src/pages/index.html", site_dir };
+
+    const auto traversal = wm::render_html_template(
+        "<wm-fetch src=\"../secret.txt\" default=\"nope\" />", site_ctx);
+    REQUIRE_FALSE(traversal.has_value());
+    CHECK(traversal.error().find("escapes the site root") != std::string::npos);
+
     srv.stop();
     srv_thread.join();
 }
@@ -924,33 +1005,23 @@ TEST_CASE("serve_site serves pages, overlays errors, and rebuilds on edit")
     write_file(
         site / "src/pages/blog/post.md", "---\ntitle: P\n---\nUpdated!\n");
 
-    bool updated = false;
-    for (int attempt = 0; attempt < 40; ++attempt) {
+    CHECK(poll_until([&] {
         auto rp = cli.Get("/blog/post/");
-        if (rp && rp->status == 200
-            && rp->body.find("Updated!") != std::string::npos) {
-            updated = true;
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    CHECK(updated);
+        return rp && rp->status == 200
+            && rp->body.find("Updated!") != std::string::npos;
+    }));
 
     write_file(site / "src/pages/index.html",
-        "<html><body><wm-comp src=\"/missing.html\" /></body></html>");
+        "<html><body><wm-meta key=\"missing_warn\" />"
+        "<wm-comp src=\"/missing.html\" /></body></html>");
 
-    bool overlaid = false;
-    for (int attempt = 0; attempt < 40; ++attempt) {
+    CHECK(poll_until([&] {
         auto r_err = cli.Get("/");
-        if (r_err && r_err->status == 200
+        return r_err && r_err->status == 200
             && r_err->body.find("<h1>V1</h1>") != std::string::npos
-            && r_err->body.find("Component not found") != std::string::npos) {
-            overlaid = true;
-            break;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    CHECK(overlaid);
+            && r_err->body.find("Component not found") != std::string::npos
+            && r_err->body.find("missing_warn") != std::string::npos;
+    }));
 
     stop_src.request_stop();
     server_thread.join();

@@ -1,0 +1,44 @@
+# AGENTS.md
+
+## Project
+
+`wmake` is a cross-platform (Linux, macOS, Windows) C++23 static site generator built with `cmark-gfm`, `tree-sitter`, `tree-sitter-html`, `CLI11`, `FTXUI`, `cpp-httplib`, and `doctest`.
+
+## Build & Layout
+
+- Keep CMake configuration in the single root `CMakeLists.txt`. Do not split it into helper `.cmake` modules or nested `CMakeLists.txt` files unless requested.
+- Build with `cmake --preset debug && cmake --build --preset debug`.
+- Keep headers flat directly in `include/` (no `include/wmake/` subfolder) and implementations in `src/`.
+- Store `wmake init` starter templates as regular files under `templates/<name>/`; `CMakeLists.txt` embeds them into `embedded_templates.h` at build time.
+- Group related declarations in `include/wmake.h` instead of splitting them across many tiny headers.
+- Keep function definitions in `.cpp` files unless they are `inline`, `constexpr`, or templates that must live in a header.
+- Keep all OS-specific code (Windows/macOS/POSIX process spawning, TTY checks, environment lookup) and shared file I/O in `src/platform.cpp`. Do not use Linux-only APIs (`execvpe`, raw `<unistd.h>`) outside `src/platform.cpp`.
+
+## C++ Style & Design
+
+- Put project code in `namespace wm`.
+- Use `SCREAMING_SNAKE_CASE` for constants and enum values: `MY_BIG_CONSTANT` and `enum ConstantName { TYPE_ONE, TYPE_TWO }`.
+- Use C++23 features (`std::println` / `std::print` instead of `<iostream>`, `std::string_view`, `std::expected`, `std::format`, etc.).
+- Use raw multiline string literals (`R"(...)"`) for embedded HTML, XML, or script snippets instead of escaped string concatenation.
+- Prefer direct, flat C++ over virtual interfaces, deep inheritance, or extra abstraction layers.
+- Prefer templates and compile-time evaluation (`constexpr`, `consteval`, `if constexpr`, concepts) over runtime dispatch when practical.
+- Skip redundant comments; keep code and build files readable on their own.
+- Follow `.clang-format` and `.clang-tidy`, and compile cleanly with `-Wall -Wextra -Wpedantic` (and `/W4 /utf-8` on MSVC).
+
+## Product & UI Conventions
+
+- Keep `wmake` tool-agnostic: do not hardcode JS or CSS toolchains (Tailwind, esbuild, Sass, etc.). Run external tools through `package.json` hooks (`wmake:pre` and `wmake:post`).
+- Keep template tags under the `<wm-*>` prefix (`<wm-md>`, `<wm-toc>`, `<wm-meta>`, `<wm-comp>`, `<wm-comp-body>`, `<wm-slot>`, `<wm-iter>`, `<wm-getenv>`, `<wm-fetch>`, `<wm-if>`, `<wm-else>`).
+- For FTXUI screens: use standard terminal colors (no custom RGB palettes or gradients), fixed panel dimensions so redraws do not jump, no outer rounded border wire, `◉`/`○` and `▣`/`☐` choice markers, underlined inputs, and borderless inverted block buttons.
+- Keep the embedded user guides (`templates/blog/src/pages/blog/user-guide.md` and `templates/full/src/pages/blog/user-guide.md`) identical and focused on site authors (CLI usage and templating only, not CMake, C++, or internals).
+
+## Scope & Testing
+
+- Implement only what is requested. Avoid speculative features, extra subcommands, or unused boilerplate.
+- Add `doctest` tests for real behavior or when asked, not trivial placeholders. Keep tests cross-platform (avoid POSIX-only shell commands or Unix-only APIs without Windows handling).
+
+## Finishing a Task
+
+- Format changed C++ files with `clang-format`.
+- Run `clang-tidy -p build/debug` and resolve any warnings in project code.
+- Run `ctest --preset debug` and confirm all tests pass.
