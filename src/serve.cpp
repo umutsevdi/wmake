@@ -313,6 +313,37 @@ namespace {
         return FileStamp { ns, ec ? 0 : sz };
     }
 
+    void scan_watch_dir(const std::filesystem::path& input_dir,
+        const std::filesystem::path& dir, Snapshot& snap)
+    {
+        std::error_code ec;
+        if (!std::filesystem::exists(dir, ec)
+            || !std::filesystem::is_directory(dir, ec)) {
+            return;
+        }
+        std::filesystem::recursive_directory_iterator it(dir,
+            std::filesystem::directory_options::skip_permission_denied, ec);
+        if (ec) {
+            return;
+        }
+        for (const auto& entry : it) {
+            std::error_code item_ec;
+            if (!entry.is_regular_file(item_ec) || item_ec) {
+                continue;
+            }
+            const std::string fname = entry.path().filename().string();
+            if (is_ignored_editor_file(fname)) {
+                continue;
+            }
+            const auto rel
+                = std::filesystem::relative(entry.path(), input_dir, item_ec);
+            if (item_ec) {
+                continue;
+            }
+            snap.emplace(rel.generic_string(), stat_file(entry.path()));
+        }
+    }
+
     Snapshot take_site_snapshot(const std::filesystem::path& input_dir)
     {
         Snapshot snap;
@@ -324,32 +355,52 @@ namespace {
             snap.emplace("package.json", stat_file(pkg));
         }
 
+        const auto dotenv = input_dir / ".env";
+        if (std::filesystem::exists(dotenv, ec)
+            && std::filesystem::is_regular_file(dotenv, ec)) {
+            snap.emplace(".env", stat_file(dotenv));
+        }
+
         for (const std::string_view dir_name : WATCH_DIRS) {
-            const auto dir = input_dir / dir_name;
-            if (!std::filesystem::exists(dir, ec)
-                || !std::filesystem::is_directory(dir, ec)) {
-                continue;
-            }
-            std::filesystem::recursive_directory_iterator it(dir,
+            scan_watch_dir(input_dir, input_dir / dir_name, snap);
+        }
+
+        const auto canonical_in
+            = std::filesystem::weakly_canonical(input_dir, ec);
+        const auto pages_dir = input_dir / "src" / "pages";
+        if (!ec && std::filesystem::exists(pages_dir, ec)
+            && std::filesystem::is_directory(pages_dir, ec)) {
+            std::filesystem::recursive_directory_iterator pit(pages_dir,
                 std::filesystem::directory_options::skip_permission_denied, ec);
-            if (ec) {
-                continue;
-            }
-            for (const auto& entry : it) {
-                std::error_code item_ec;
-                if (!entry.is_regular_file(item_ec) || item_ec) {
-                    continue;
+            if (!ec) {
+                for (const auto& entry : pit) {
+                    std::error_code item_ec;
+                    if (!entry.is_regular_file(item_ec) || item_ec
+                        || entry.path().filename() != "[each].html") {
+                        continue;
+                    }
+                    auto raw = read_file(entry.path());
+                    if (!raw) {
+                        continue;
+                    }
+                    const auto fm  = parse_frontmatter(*raw);
+                    const auto sit = fm.meta.find("src");
+                    if (sit == fm.meta.end() || sit->second.empty()) {
+                        continue;
+                    }
+                    std::string_view rel(sit->second);
+                    while (!rel.empty()
+                        && (rel.front() == '/' || rel.front() == '\\')) {
+                        rel.remove_prefix(1);
+                    }
+                    const auto rel_path
+                        = std::filesystem::path(rel).lexically_normal();
+                    const auto candidate = std::filesystem::weakly_canonical(
+                        canonical_in / rel_path, item_ec);
+                    if (!item_ec && is_path_within(candidate, canonical_in)) {
+                        scan_watch_dir(input_dir, candidate, snap);
+                    }
                 }
-                const std::string fname = entry.path().filename().string();
-                if (is_ignored_editor_file(fname)) {
-                    continue;
-                }
-                const auto rel = std::filesystem::relative(
-                    entry.path(), input_dir, item_ec);
-                if (item_ec) {
-                    continue;
-                }
-                snap.emplace(rel.generic_string(), stat_file(entry.path()));
             }
         }
 
@@ -626,8 +677,8 @@ std::expected<void, std::string> serve_site(
     std::mutex watch_mutex;
     std::condition_variable watch_cv;
 
-    Snapshot last_snapshot = take_site_snapshot(options.build.input_dir);
     run_rebuild(options, state, true);
+    Snapshot last_snapshot = take_site_snapshot(options.build.input_dir);
 
     httplib::Server server;
 
@@ -775,8 +826,8 @@ std::expected<void, std::string> serve_site(
                 false, std::memory_order_acq_rel);
             Snapshot current = take_site_snapshot(options.build.input_dir);
             if (forced || current != last_snapshot) {
-                last_snapshot = std::move(current);
                 run_rebuild(options, state, false);
+                last_snapshot = take_site_snapshot(options.build.input_dir);
             }
         }
     });

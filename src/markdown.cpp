@@ -7,9 +7,11 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -397,7 +399,8 @@ FrontmatterResult parse_frontmatter(std::string_view raw)
         return result;
     }
 
-    std::size_t line_start = first_nl + 1;
+    std::size_t line_start   = first_nl + 1;
+    std::uint32_t line_count = 1;
     std::unordered_map<std::string, std::string> parsed;
 
     while (line_start < raw.size()) {
@@ -405,12 +408,14 @@ FrontmatterResult parse_frontmatter(std::string_view raw)
         const std::string_view line = line_end == std::string_view::npos
             ? raw.substr(line_start)
             : raw.substr(line_start, line_end - line_start);
+        ++line_count;
 
         if (trim_sv(line) == "---") {
-            result.meta = std::move(parsed);
-            result.body = line_end == std::string_view::npos
+            result.meta             = std::move(parsed);
+            result.body             = line_end == std::string_view::npos
                 ? std::string_view { }
                 : raw.substr(line_end + 1);
+            result.body_line_offset = line_count;
             return result;
         }
 
@@ -433,6 +438,121 @@ FrontmatterResult parse_frontmatter(std::string_view raw)
     return result;
 }
 
+EnvMap parse_dotenv(std::string_view raw)
+{
+    EnvMap env;
+    std::size_t pos = 0;
+    if (raw.starts_with("\xEF\xBB\xBF")) {
+        pos = 3;
+    }
+
+    while (pos < raw.size()) {
+        const std::size_t nl  = raw.find('\n', pos);
+        std::string_view line = nl == std::string_view::npos
+            ? raw.substr(pos)
+            : raw.substr(pos, nl - pos);
+        pos = nl == std::string_view::npos ? raw.size() : nl + 1;
+
+        line = trim_sv(line);
+        if (line.empty() || line.front() == '#') {
+            continue;
+        }
+
+        if (line.starts_with("export ") || line.starts_with("export\t")) {
+            line.remove_prefix(6);
+            line = trim_sv(line);
+        }
+
+        const std::size_t eq = line.find('=');
+        if (eq == std::string_view::npos) {
+            continue;
+        }
+
+        const std::string_view key = trim_sv(line.substr(0, eq));
+        if (key.empty()) {
+            continue;
+        }
+
+        std::string_view val_sv = trim_sv(line.substr(eq + 1));
+        std::string val;
+        if (val_sv.size() >= 2 && val_sv.front() == '"'
+            && val_sv.back() == '"') {
+            val_sv.remove_prefix(1);
+            val_sv.remove_suffix(1);
+            val.reserve(val_sv.size());
+            for (std::size_t i = 0; i < val_sv.size(); ++i) {
+                if (val_sv[i] == '\\' && i + 1 < val_sv.size()) {
+                    ++i;
+                    switch (val_sv[i]) {
+                    case 'n': val.push_back('\n'); break;
+                    case 'r': val.push_back('\r'); break;
+                    case 't': val.push_back('\t'); break;
+                    case '"': val.push_back('"'); break;
+                    case '\\': val.push_back('\\'); break;
+                    default:
+                        val.push_back('\\');
+                        val.push_back(val_sv[i]);
+                        break;
+                    }
+                } else {
+                    val.push_back(val_sv[i]);
+                }
+            }
+        } else if (val_sv.size() >= 2 && val_sv.front() == '\''
+            && val_sv.back() == '\'') {
+            val_sv.remove_prefix(1);
+            val_sv.remove_suffix(1);
+            val.assign(val_sv);
+        } else {
+            for (std::size_t i = 0; i < val_sv.size(); ++i) {
+                if (val_sv[i] == '#' && i > 0
+                    && (val_sv[i - 1] == ' ' || val_sv[i - 1] == '\t')) {
+                    val_sv = trim_sv(val_sv.substr(0, i));
+                    break;
+                }
+            }
+            val.assign(val_sv);
+        }
+
+        env.insert_or_assign(std::string(key), std::move(val));
+    }
+
+    return env;
+}
+
+std::expected<void, std::string> validate_route_frontmatter(
+    const std::unordered_map<std::string, std::string>& meta,
+    std::string_view source_label)
+{
+    if (meta.contains("url")) {
+        return std::unexpected(std::format(
+            "{}: frontmatter key 'url' cannot be overridden directly.\n"
+            "  hint: Use 'slug: my-page' to customize the page's URL segment.",
+            source_label));
+    }
+    if (const auto it = meta.find("slug"); it != meta.end()) {
+        const std::string_view s = it->second;
+        bool valid               = !s.empty() && s != "." && s != "..";
+        if (valid) {
+            for (const char ch : s) {
+                if (ch == '/' || ch == '\\' || ch == '\0'
+                    || static_cast<unsigned char>(ch) < 0x20) {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if (!valid) {
+            return std::unexpected(std::format(
+                "{}: invalid frontmatter slug '{}'.\n"
+                "  hint: 'slug' must be a single non-empty URL segment without "
+                "'/' or '..'.",
+                source_label, s));
+        }
+    }
+    return { };
+}
+
 std::string render_markdown(std::string_view body)
 {
     return render_markdown_full(body).html;
@@ -440,30 +560,50 @@ std::string render_markdown(std::string_view body)
 
 std::expected<MarkdownDoc, std::string> load_markdown_doc(
     const std::filesystem::path& abs_path,
-    const std::filesystem::path& pages_root)
+    const std::filesystem::path& pages_root,
+    const std::filesystem::path& route_dir)
 {
     auto raw = read_file(abs_path);
     if (!raw) {
         return std::unexpected(std::move(raw.error()));
     }
 
-    std::error_code ec;
-    const auto rel_path = std::filesystem::relative(abs_path, pages_root, ec);
-    if (ec) {
-        return std::unexpected(
-            "Failed to resolve relative path: " + abs_path.string());
+    std::filesystem::path rel_path;
+    std::filesystem::path rel_dir;
+    if (route_dir.empty()) {
+        std::error_code ec;
+        rel_path = std::filesystem::relative(abs_path, pages_root, ec);
+        if (ec) {
+            return std::unexpected(
+                "Failed to resolve relative path: " + abs_path.string());
+        }
+        rel_dir = rel_path.parent_path();
+        if (rel_dir.empty()) {
+            rel_dir = ".";
+        }
+    } else {
+        rel_dir  = route_dir;
+        rel_path = (rel_dir == ".") ? abs_path.filename()
+                                    : (rel_dir / abs_path.filename());
     }
 
-    auto rel_dir = rel_path.parent_path();
-    if (rel_dir.empty()) {
-        rel_dir = ".";
+    auto [meta, body, body_line_offset] = parse_frontmatter(*raw);
+    (void)body_line_offset;
+    if (auto valid = validate_route_frontmatter(meta, abs_path.string());
+        !valid) {
+        return std::unexpected(std::move(valid.error()));
     }
 
-    auto html_rel = rel_path;
-    html_rel.replace_extension(".html");
-    const auto out_rel = clean_html_out_rel(html_rel);
+    std::string slug = rel_path.stem().string();
+    if (const auto it = meta.find("slug"); it != meta.end()) {
+        slug = it->second;
+    }
 
-    auto [meta, body]     = parse_frontmatter(*raw);
+    const auto html_rel = (rel_dir == ".")
+        ? std::filesystem::path(slug + ".html")
+        : (rel_dir / (slug + ".html"));
+    const auto out_rel  = clean_html_out_rel(html_rel);
+
     auto rendered         = render_markdown_full(body);
     const std::size_t wc  = count_words(body);
     const std::size_t min = wc == 0 ? 1 : (wc + 199) / 200;
@@ -471,12 +611,13 @@ std::expected<MarkdownDoc, std::string> load_markdown_doc(
     MarkdownDoc doc;
     doc.rel_path = rel_path;
     doc.rel_dir  = rel_dir;
+    doc.out_rel  = out_rel;
     doc.filename = rel_path.filename().string();
-    doc.slug     = rel_path.stem().string();
+    doc.slug     = std::move(slug);
     doc.url      = clean_out_url(out_rel);
     doc.meta     = std::move(meta);
-    doc.meta.try_emplace("url", doc.url);
-    doc.meta.try_emplace("slug", doc.slug);
+    doc.meta.insert_or_assign("url", doc.url);
+    doc.meta.insert_or_assign("slug", doc.slug);
     doc.meta.try_emplace("word_count", std::to_string(wc));
     doc.meta.try_emplace("reading_time", std::to_string(min) + " min read");
     doc.html     = std::move(rendered.html);

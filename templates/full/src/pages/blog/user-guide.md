@@ -95,7 +95,7 @@ When `wmake` builds `out/about/index.html`:
 ### Component Behavior
 
 - **Paths**: `src` is relative to `src/comp/`. Leading `/` and `.html` are optional (`src="/base.html"`, `src="base.html"`, and `src="/base"` all resolve to `src/comp/base.html`).
-- **Tags inside attributes**: You can pass `<wm-meta>` or `<wm-getenv>` inside component attributes, such as `<wm-comp src="/base.html" title="<wm-meta key='title' />">`. They evaluate in the caller's scope before entering the component.
+- **Tags inside attributes**: You can nest `<wm-meta>`, `<wm-getenv>`, `<wm-if>`, or `<wm-iter>` inside quoted HTML attributes and component args (alternate quotes, e.g. `title="<wm-if cond='exist' key='title'><wm-meta key='title' /><wm-else>Untitled</wm-else></wm-if>"`). They evaluate in the caller's scope before entering the component.
 - **Slot scoping**: Body content passed to `<wm-comp-body />` keeps the caller's scope. If `outer` passes `<wm-meta key="title" />` into `inner`'s body, it reads `outer`'s `title`, not `inner`'s.
 - **HTML/XML escaping**: In `.html` and `.xml` outputs, `<wm-meta>` escapes `&`, `<`, `>`, `"`, and `'` automatically so quotes in a title do not break attributes or XML. Pass `raw="true"` to insert unescaped HTML.
 - **Named slots**: A layout can define extra slots with `<wm-comp-body name="head" />`, and callers fill them with `<wm-slot name="head">...</wm-slot>` (for example, page-specific `<link>` or `<meta>` tags).
@@ -122,18 +122,18 @@ Write standard **GitHub Flavored Markdown** here: headings, lists,
 fenced code blocks, tables, blockquotes, ~~strikethrough~~, and task lists.
 ```
 
-Alongside your frontmatter keys, `wmake` computes these keys for every Markdown file:
-- **`url`**: Clean output URL (e.g. `/blog/my-first-post/`).
-- **`slug`**: Filename without extension (e.g. `my-first-post`).
+Alongside your frontmatter keys, `wmake` computes these keys for every Markdown file (and `.html` pages can also start with a `---` frontmatter block for `title`, `desc`, `slug`, etc.):
+- **`url`**: Clean output URL (e.g. `/blog/my-first-post/`). Cannot be overridden directly in frontmatter; set `slug:` instead.
+- **`slug`**: Filename without extension (e.g. `my-first-post`), or set `slug: custom-name` in frontmatter to change both the output path and `url`.
 - **`word_count`** and **`reading_time`**: Computed from the Markdown body (e.g. `"3 min read"`).
-- **`prev_url` / `prev_title`** and **`next_url` / `next_title`**: Links to adjacent posts in the same folder ordered by `date`.
+- **`prev_url` / `prev_title`** and **`next_url` / `next_title`**: Links to adjacent posts in the same folder ordered naturally by `order` (if present), otherwise `date`, otherwise path — or set `pager_sort: order` / `pager_sort: -date` in `[each].html`'s frontmatter.
 - **Tags (`<wm-iter type="tags">`)**: Loops over the current post's tags (or all site tags with `scope="site"`), exposing `tag`, `tag_slug`, `tag_url` (`/tags/<slug>/`), and `tag_count`.
 - **Heading anchors and `<wm-toc />`**: Markdown headings receive unique `id="..."` attributes, and `<wm-toc min="2" max="4" />` generates a table of contents for the post.
 - **Drafts**: Setting `draft: true` excludes the post from `wmake build` (including `[list]`, `[tag]`, RSS, and sitemaps) while keeping it visible in `wmake serve` and `wmake build --drafts`.
 
 ### 2. Per-post template (`[each].html`)
 
-Create `src/pages/blog/[each].html` in the same folder as your `.md` files:
+Create `src/pages/blog/[each].html` in the same folder as your `.md` files (or add `src: content/blog` in `[each].html`'s frontmatter to pull Markdown files from a separate directory outside `src/pages/`):
 
 ```html
 <wm-comp
@@ -200,13 +200,30 @@ Scan nested subdirectories (e.g. `src/pages/blog/2026/*.md`):
 
 | Attribute | Default | Behavior |
 | --- | --- | --- |
-| `src` | `.` | Starting folder relative to current page (leading `/` starts from `src/pages/`) |
+| `type` | `files` | `files`, `tags`, or `json` |
+| `src` | `.` | Starting folder for `files`, or local file / `http(s)://` URL for `type="json"` (optional when nested inside an outer JSON loop) |
+| `key` | *(root)* | For `type="json"`: dotted path to an array (e.g. `assets` or `data.items`) |
 | `depth` | `1` | `1` = same folder, `2` = one subdir level deep, `0` = unlimited |
 | `accept` | `*.md` | Comma-separated glob patterns (`*`, `?`) to include |
 | `ignore` | *(empty)* | Comma-separated glob patterns to exclude |
-| `sort` | *(path asc)* | Frontmatter key ascending (`date`) or descending (`-date`) |
+| `sort` | *(path asc)* | Natural-sorted key ascending (`order`, `date`) or descending (`-date`); warns when items lack the key |
 | `limit` | *(unlimited)* | Maximum items to emit (applied after `sort`) |
 | `paginate` | *(off)* | On `[list].html`, splits items across `/blog/`, `/blog/2/`, ... and exposes `page_num`, `page_count`, `prev_page_url`, and `next_page_url` |
+
+Every `<wm-iter>` loop (`files`, `tags`, and `json`) also exposes loop metadata via `<wm-meta>` and `<wm-if>`: `index` (0-based), `index1` (1-based), `first` (`true`/`false`), `last` (`true`/`false`), and `count`.
+
+Iterate over a local JSON file or remote JSON API (including nested arrays):
+
+```html
+<wm-iter type="json" src="data/releases.json" sort="-version">
+  <section class="release <wm-if cond='eq' key='first' value='true'>latest</wm-if>">
+    <h2><wm-meta key="name" /></h2>
+    <wm-iter type="json" key="assets">
+      <a href="<wm-meta key='url' />"><wm-meta key="file" /></a>
+    </wm-iter>
+  </section>
+</wm-iter>
+```
 
 ## Conditionals, Environment Variables, and Fetching Files
 
@@ -219,8 +236,8 @@ To silence a warning for an optional key, pass `default="..."` or wrap it in `<w
 ### `<wm-if>` and `<wm-else>`
 
 ```html
-<!-- Render author only when set, otherwise fall back -->
-<wm-if cond="exist" type="page" key="author">
+<!-- Render author only when set (omitting type checks comp then page) -->
+<wm-if cond="exist" key="author">
   <span>By <wm-meta key="author" /></span>
   <wm-else>
   <span>By Staff</span>
@@ -232,18 +249,23 @@ To silence a warning for an optional key, pass `default="..."` or wrap it in `<w
   <script defer src="/static/analytics.js"></script>
 </wm-if>
 
-<!-- Glob-match frontmatter tags -->
+<!-- Check whether a caller passed content into a named slot -->
+<wm-if cond="exist" type="slot" key="head">
+  <wm-comp-body name="head" />
+</wm-if>
+
+<!-- Glob-match frontmatter tags or compare numbers -->
 <wm-if cond="match" type="page" key="tags" value="*guide*">
   <span class="tag">Guide</span>
 </wm-if>
 ```
 
-- **`type`**: `page` (frontmatter/computed keys), `comp` (component args), or `env` (environment variables).
-- **`cond`**: `exist` (present and non-empty), `eq`, `neq`, or `match` (glob match against `value`).
+- **`type`**: optional (defaults to `comp` then `page`, matching `<wm-meta>`), or explicitly `page`, `comp`, `env`, or `slot` (omit `key` to test the default `<wm-comp-body />` slot).
+- **`cond`**: `exist`, `eq`, `neq`, `match` (comma-separated glob patterns), `gt`, `gte`, `lt`, or `lte` (numeric/natural compare).
 
 ### `<wm-getenv>`
 
-Reads an OS environment variable at build time (works in bodies, `<title>`, quoted attributes, and component args):
+Reads an OS environment variable at build time, falling back to a root `.env` file if present (OS variables take precedence):
 
 ```html
 <link rel="canonical" href="<wm-getenv key='SITE_URL' default='https://example.com' /><wm-meta key='url' />">
@@ -325,7 +347,7 @@ Pass `--no-npm` to `wmake build` or `wmake serve` to skip npm checks and hooks.
 ## Dev Server and Production Builds
 
 Run `wmake serve` during development:
-- Watches `src/`, `static/`, and `package.json`, rebuilding on save.
+- Watches `src/`, `static/`, `package.json`, `.env`, and any external `[each].html` `src:` directories, rebuilding on save.
 - Reloads open browser tabs over Server-Sent Events (the dev script is injected only in HTTP responses, leaving `out/` untouched on disk).
 - Displays a status pill in the bottom-left corner of the page (green = ready, yellow = warnings, red = error console opens automatically with `file:line:col`, gray = disconnected; server restarts reload the tab).
 - Press `r` in the terminal to trigger a manual rebuild, or `Ctrl+C` to exit.
@@ -342,8 +364,8 @@ Run `wmake build` for production. It sets `WMAKE_MODE=build` (enabling CSS/JS mi
 | `<wm-comp src="..." [arg="..."]>...</wm-comp>` | Invoke a component or layout from `src/comp/` |
 | `<wm-comp-body [name="..."] />` | Insert caller's default or named slot inside a component |
 | `<wm-slot name="...">...</wm-slot>` | Fill a named slot inside `<wm-comp>` |
-| `<wm-iter [src] [depth] [accept] [ignore] [sort] [limit] [paginate]>...</wm-iter>` | Repeat block per matching file or tag (`type="tags"`) |
-| `<wm-if cond="exist\|eq\|neq\|match" type="page\|comp\|env" key="..." [value="..."]>` | Conditional block |
+| `<wm-iter [type="files\|tags\|json"] [src] [key] [depth] [accept] [ignore] [sort] [limit] [paginate]>...</wm-iter>` | Repeat block per file, tag, or JSON array item |
+| `<wm-if cond="exist\|eq\|neq\|match\|gt\|gte\|lt\|lte" [type="page\|comp\|env\|slot"] [key="..."] [value="..."]>` | Conditional block |
 | `<wm-else>...</wm-else>` | Optional fallback inside `<wm-if>` |
-| `<wm-getenv key="..." [default="..."] [raw="true"] />` | Insert environment variable |
+| `<wm-getenv key="..." [default="..."] [raw="true"] />` | Insert OS or `.env` environment variable |
 | `<wm-fetch src="..." [default="..."] [escape="true"] />` | Inject local file or HTTP(S) URL at build time |

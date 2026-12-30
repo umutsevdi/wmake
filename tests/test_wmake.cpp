@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 #include <httplib.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib> // NOLINT(misc-include-cleaner) -- POSIX setenv/unsetenv
@@ -1021,6 +1022,460 @@ TEST_CASE("serve_site serves pages, overlays errors, and rebuilds on edit")
             && r_err->body.find("<h1>V1</h1>") != std::string::npos
             && r_err->body.find("Component not found") != std::string::npos
             && r_err->body.find("missing_warn") != std::string::npos;
+    }));
+
+    stop_src.request_stop();
+    server_thread.join();
+    CHECK(serve_result.has_value());
+}
+
+TEST_CASE("natural_compare, parse_dotenv, and frontmatter line offset")
+{
+    static_assert(wm::natural_compare("00", "02") < 0);
+    static_assert(wm::natural_compare("02", "9") < 0);
+    static_assert(wm::natural_compare("9", "10") < 0);
+    static_assert(wm::natural_compare("v1.9", "v1.10") < 0);
+    static_assert(wm::natural_compare("2026-01-02", "2026-01-15") < 0);
+    static_assert(wm::natural_compare("02", "2") < 0);
+    static_assert(wm::natural_compare("same", "same") == 0);
+
+    const auto fm = wm::parse_frontmatter("---\n"
+                                          "title: License\n"
+                                          "slug: license\n"
+                                          "---\n"
+                                          "<h1>Hi</h1>\n");
+    CHECK(fm.body_line_offset == 4);
+    CHECK(fm.meta.at("title") == "License");
+
+    const auto env = wm::parse_dotenv("# comment\n"
+                                      "SITE_URL=https://imza.run # trailing\n"
+                                      "export TITLE=\"My \\\"Site\\\"\"\n"
+                                      "RAW='a # b'\n"
+                                      "EMPTY=\n");
+    CHECK(env.at("SITE_URL") == "https://imza.run");
+    CHECK(env.at("TITLE") == "My \"Site\"");
+    CHECK(env.at("RAW") == "a # b");
+    CHECK(env.at("EMPTY").empty());
+}
+
+TEST_CASE("natural sort, missing sort key warning, and loop metadata")
+{
+    const std::vector<wm::MarkdownDoc> docs {
+        make_doc("docs/c.md", { { "title", "Ten" }, { "order", "10" } }),
+        make_doc("docs/a.md", { { "title", "Nine" }, { "order", "9" } }),
+        make_doc("docs/d.md", { { "title", "NoOrder" } }),
+        make_doc("docs/b.md", { { "title", "Two" }, { "order", "02" } }),
+        make_doc("docs/e.md", { { "title", "Zero" }, { "order", "00" } }),
+    };
+    const wm::ComponentMap comps;
+    std::vector<std::string> warnings;
+    const wm::RenderContext ctx { docs, comps, "docs", nullptr, &warnings,
+        wm::ESCAPE_HTML, "src/pages/docs/index.html" };
+
+    const auto res = wm::render_html_template(
+        "<wm-iter sort=\"order\">"
+        "[<wm-meta key=\"index\" />/<wm-meta key=\"index1\" />/"
+        "<wm-meta key=\"count\" />:"
+        "<wm-if cond=\"eq\" key=\"first\" value=\"true\">F</wm-if>"
+        "<wm-if cond=\"eq\" key=\"last\" value=\"true\">L</wm-if>:"
+        "<wm-meta key=\"title\" />]"
+        "</wm-iter>",
+        ctx);
+    REQUIRE(res.has_value());
+    CHECK(*res
+        == "[0/1/5:F:Zero][1/2/5::Two][2/3/5::Nine][3/4/5::Ten]"
+           "[4/5/5:L:NoOrder]");
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("sort key 'order' is missing on 1/5 matched items")
+        != std::string::npos);
+
+    warnings.clear();
+    const auto missing_all = wm::render_html_template(
+        "<wm-iter sort=\"date\"><wm-meta key=\"title\" />,</wm-iter>", ctx);
+    REQUIRE(missing_all.has_value());
+    REQUIRE(warnings.size() == 1);
+    CHECK(warnings[0].find("sort key 'date' is missing on 5/5 matched items")
+        != std::string::npos);
+}
+
+TEST_CASE("wm-if default type, slot checks, comparisons, nested attrs, and "
+          "quote collision errors")
+{
+    const std::vector<wm::MarkdownDoc> docs {
+        make_doc("docs/a.md",
+            { { "title", "Alpha" }, { "order", "10" }, { "score", "-2" } }),
+        make_doc("docs/b.md",
+            { { "title", "Beta" }, { "order", "2" }, { "score", "-10" } }),
+    };
+    const wm::ComponentMap comps {
+        { "box.html",
+            "<div class=\"<wm-meta key='cls' />\">"
+            "<wm-if cond=\"exist\" type=\"slot\" key=\"head\">"
+            "<header><wm-comp-body name=\"head\" /></header>"
+            "</wm-if>"
+            "<wm-if cond=\"exist\" type=\"slot\">"
+            "<main><wm-comp-body /></main>"
+            "<wm-else><main>empty</main></wm-else>"
+            "</wm-if></div>" },
+        { "badge.html", "<span><wm-meta key=\"label\" /></span>" },
+    };
+
+    const wm::RenderContext ctx { docs, comps, "docs", &docs[0], nullptr,
+        wm::ESCAPE_HTML, "src/pages/docs/index.html" };
+
+    // Default type on <wm-if> (comp -> page) + numeric/natural gt/lt
+    const auto cond_res = wm::render_html_template(
+        "<wm-if cond=\"exist\" key=\"title\">T</wm-if>"
+        "<wm-if cond=\"gt\" key=\"order\" value=\"9\">GT</wm-if>"
+        "<wm-if cond=\"gt\" key=\"score\" value=\"-5\">NEG_GT</wm-if>"
+        "<wm-if cond=\"lte\" key=\"order\" value=\"10\">LTE</wm-if>",
+        ctx);
+    REQUIRE(cond_res.has_value());
+    CHECK(*cond_res == "TGTNEG_GTLTE");
+
+    // Slot checks (default + named) and nested <wm-if> inside <wm-comp> prop
+    const auto slot_res = wm::render_html_template(
+        "<wm-comp src=\"/box.html\" cls=\"card <wm-if cond='gt' key='order' "
+        "value='5'>hi</wm-if>\">"
+        "<wm-slot name=\"head\">Top</wm-slot>"
+        "Body"
+        "</wm-comp>"
+        "<wm-comp src=\"/box.html\" cls=\"empty\">   </wm-comp>",
+        ctx);
+    REQUIRE(slot_res.has_value());
+    CHECK(*slot_res
+        == "<div class=\"card hi\"><header>Top</header><main>Body</main></div>"
+           "<div class=\"empty\"><main>empty</main></div>");
+
+    // Deep nesting inside component attribute: iter > if > meta
+    const auto deep_attr = wm::render_html_template(
+        "<wm-comp src=\"/badge.html\" label=\""
+        "<wm-iter sort='order'>"
+        "<wm-if cond='eq' key='first' value='true'>*</wm-if>"
+        "<wm-meta key='title' />"
+        "<wm-if cond='neq' key='last' value='true'>,</wm-if>"
+        "</wm-iter>\" />",
+        ctx);
+    REQUIRE(deep_attr.has_value());
+    CHECK(*deep_attr == "<span>*Beta,Alpha</span>");
+
+    // Colliding quotes in attribute inside <wm-iter> gives clear diagnostic
+    const auto bad_quotes = wm::render_html_template(
+        "<wm-iter>\n"
+        "  <div class=\"n<wm-if cond=\"eq\" key=\"first\" "
+        "value=\"true\">a</wm-if>\"></div>\n"
+        "</wm-iter>\n",
+        ctx);
+    REQUIRE_FALSE(bad_quotes.has_value());
+    CHECK(bad_quotes.error().find("quote collision") != std::string::npos);
+    CHECK(bad_quotes.error().find("src/pages/docs/index.html:2:")
+        != std::string::npos);
+}
+
+TEST_CASE("wm-iter type=\"json\" iterates local files, nested arrays, and "
+          "HTTP URLs")
+{
+    const TempDir root("wmake_test_json_iter");
+    const auto site = root.path / "site";
+    write_file(site / "data/releases.json",
+        R"({
+  "releases": [
+    {
+      "tag": "v1.2.0",
+      "order": 2,
+      "author": { "login": "alice" },
+      "assets": [
+        { "name": "linux.tar.gz" },
+        { "name": "macos.tar.gz" }
+      ]
+    },
+    {
+      "tag": "v1.10.0",
+      "order": 10,
+      "author": { "login": "bob" },
+      "assets": []
+    }
+  ]
+})");
+    write_file(site / "data/modes.json", R"(["fast", "safe"])");
+
+    httplib::Server srv;
+    srv.Get("/api.json", [](const httplib::Request&, httplib::Response& res) {
+        res.set_content(R"([{"name":"r1"},{"name":"r2"}])", "application/json");
+    });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    REQUIRE(port > 0);
+    std::jthread srv_thread([&] { srv.listen_after_bind(); });
+
+    const std::vector<wm::MarkdownDoc> docs;
+    const wm::ComponentMap comps;
+    const wm::RenderContext ctx { docs, comps, ".", nullptr, nullptr,
+        wm::ESCAPE_HTML, "src/pages/index.html", site };
+
+    const auto nested = wm::render_html_template(
+        "<wm-iter type=\"json\" src=\"data/releases.json\" key=\"releases\" "
+        "sort=\"-order\">"
+        "<div class=\"<wm-if cond='eq' key='first' value='true'>top</wm-if>\">"
+        "<wm-meta key=\"tag\" />(<wm-meta key=\"author.login\" />):"
+        "<wm-if cond=\"exist\" key=\"assets\">"
+        "<wm-iter type=\"json\" key=\"assets\">"
+        "<wm-meta key=\"name\" />;"
+        "</wm-iter>"
+        "<wm-else>none</wm-else>"
+        "</wm-if>"
+        "</div>"
+        "</wm-iter>",
+        ctx);
+    REQUIRE(nested.has_value());
+    CHECK(*nested
+        == "<div class=\"top\">v1.10.0(bob):none</div>"
+           "<div class=\"\">v1.2.0(alice):linux.tar.gz;macos.tar.gz;</div>");
+
+    const auto prim = wm::render_html_template(
+        "<wm-iter type=\"json\" src=\"data/modes.json\">"
+        "<wm-meta key=\"index1\" />:<wm-meta key=\"value\" />;"
+        "</wm-iter>",
+        ctx);
+    REQUIRE(prim.has_value());
+    CHECK(*prim == "1:fast;2:safe;");
+
+    const auto remote = wm::render_html_template(
+        "<wm-iter type=\"json\" src=\"http://127.0.0.1:" + std::to_string(port)
+            + "/api.json\" limit=\"1\">"
+              "<wm-meta key=\"name\" /></wm-iter>",
+        ctx);
+    REQUIRE(remote.has_value());
+    CHECK(*remote == "r1");
+
+    const auto escape_err = wm::render_html_template(
+        "<wm-iter type=\"json\" src=\"../secret.json\"></wm-iter>", ctx);
+    REQUIRE_FALSE(escape_err.has_value());
+    CHECK(
+        escape_err.error().find("escapes the site root") != std::string::npos);
+
+    srv.stop();
+    srv_thread.join();
+}
+
+TEST_CASE("html frontmatter, slug override, url rejection, decoupled [each], "
+          "smart pager, and .env autoload")
+{
+    const TempDir root("wmake_test_zero_config");
+    const auto site = root.path / "site";
+    const auto out  = root.path / "out";
+
+    write_file(site / ".env",
+        "SITE_ORIGIN=https://imza.run\n"
+        "OVERRIDE_ME=from_dotenv\n");
+
+    write_file(site / "src/comp/layout.html",
+        "<title><wm-meta key=\"title\" /></title>"
+        "<link href=\"<wm-getenv key='SITE_ORIGIN' /><wm-meta key='url' />\">"
+        "<main><wm-comp-body /></main>");
+
+    write_file(site / "src/pages/license.html",
+        "---\n"
+        "title: License\n"
+        "slug: legal-license\n"
+        "---\n"
+        "<wm-comp src=\"/layout.html\"><p><wm-meta key=\"title\" /> "
+        "<wm-getenv key=\"OVERRIDE_ME\" /></p></wm-comp>");
+
+    write_file(site / "src/pages/docs/[each].html",
+        "---\n"
+        "src: content/docs\n"
+        "---\n"
+        "<h1><wm-meta key=\"title\" /></h1>"
+        "<wm-if cond=\"exist\" key=\"prev_url\">"
+        "<a class=\"prev\" href=\"<wm-meta key='prev_url' />\">"
+        "<wm-meta key=\"prev_title\" /></a></wm-if>"
+        "<wm-if cond=\"exist\" key=\"next_url\">"
+        "<a class=\"next\" href=\"<wm-meta key='next_url' />\">"
+        "<wm-meta key=\"next_title\" /></a></wm-if>"
+        "<wm-md />");
+
+    write_file(site / "content/docs/01_Installation.md",
+        "---\n"
+        "title: Installation\n"
+        "slug: installation\n"
+        "order: 2\n"
+        "---\n"
+        "Install steps.\n");
+    write_file(site / "content/docs/02_Intro.md",
+        "---\n"
+        "title: Intro\n"
+        "slug: intro\n"
+        "order: 1\n"
+        "---\n"
+        "Welcome.\n");
+    write_file(site / "content/docs/10_Advanced.md",
+        "---\n"
+        "title: Advanced\n"
+        "slug: advanced\n"
+        "order: 10\n"
+        "---\n"
+        "Deep dive.\n");
+
+    write_file(site / "src/pages/sitemap[post].xml",
+        "<wm-iter src=\"/\" depth=\"0\" accept=\"*.html\">"
+        "[<wm-meta key=\"title\" default=\"\" />|<wm-meta key=\"url\" />]"
+        "</wm-iter>");
+
+    // Verify OS env overrides .env while .env supplies SITE_ORIGIN
+    set_test_env("OVERRIDE_ME", "from_os");
+    wm::BuildOptions opts;
+    opts.input_dir  = site;
+    opts.output_dir = out;
+    opts.run_npm    = false;
+
+    const auto stats = wm::build_site(opts);
+    unset_test_env("OVERRIDE_ME");
+    REQUIRE(stats.has_value());
+
+    // .html frontmatter + slug: drove URL and stripped ---
+    REQUIRE(std::filesystem::exists(out / "legal-license/index.html"));
+    CHECK_FALSE(std::filesystem::exists(out / "license/index.html"));
+    const std::string lic = read_all(out / "legal-license/index.html");
+    CHECK(lic.find("---") == std::string::npos);
+    CHECK(lic.find("<title>License</title>") != std::string::npos);
+    CHECK(lic.find("https://imza.run/legal-license/") != std::string::npos);
+    CHECK(lic.find("from_os") != std::string::npos);
+
+    // Decoupled content/docs + slug: override + smart order pager (1 -> 2 ->
+    // 10)
+    REQUIRE(std::filesystem::exists(out / "docs/intro/index.html"));
+    REQUIRE(std::filesystem::exists(out / "docs/installation/index.html"));
+    REQUIRE(std::filesystem::exists(out / "docs/advanced/index.html"));
+    CHECK_FALSE(
+        std::filesystem::exists(out / "docs/01_Installation/index.html"));
+
+    const std::string install_html
+        = read_all(out / "docs/installation/index.html");
+    CHECK(install_html.find("href=\"/docs/intro/\"") != std::string::npos);
+    CHECK(install_html.find("href=\"/docs/advanced/\"") != std::string::npos);
+
+    // [post] sitemap sees titles from BOTH .html and decoupled .md pages
+    const std::string sitemap = read_all(out / "sitemap.xml");
+    CHECK(sitemap.find("[License|/legal-license/]") != std::string::npos);
+    CHECK(sitemap.find("[Installation|/docs/installation/]")
+        != std::string::npos);
+
+    // [each].html pager_sort: -order reverses prev/next
+    write_file(site / "src/pages/docs/[each].html",
+        "---\n"
+        "src: content/docs\n"
+        "pager_sort: -order\n"
+        "---\n"
+        "<wm-if cond=\"exist\" key=\"prev_url\">"
+        "P=<wm-meta key=\"prev_url\" /></wm-if>"
+        "<wm-if cond=\"exist\" key=\"next_url\">"
+        "N=<wm-meta key=\"next_url\" /></wm-if>");
+    const auto rev_stats = wm::build_site(opts);
+    REQUIRE(rev_stats.has_value());
+    CHECK(read_all(out / "docs/installation/index.html")
+        == "P=/docs/advanced/N=/docs/intro/");
+
+    // Frontmatter url: override must fail the build
+    write_file(site / "content/docs/bad.md",
+        "---\n"
+        "title: Bad\n"
+        "url: /custom/\n"
+        "---\n"
+        "Nope.\n");
+    const auto url_err = wm::build_site(opts);
+    REQUIRE_FALSE(url_err.has_value());
+    CHECK(url_err.error().message.find("cannot be overridden")
+        != std::string::npos);
+    std::filesystem::remove(site / "content/docs/bad.md");
+
+    // Frontmatter line offset keeps error line numbers exact in .html pages
+    write_file(site / "src/pages/bad_line.html",
+        "---\n"
+        "title: LineCheck\n"
+        "---\n"
+        "<div>ok</div>\n"
+        "<wm-bogus />\n");
+    const auto line_err = wm::build_site(opts);
+    REQUIRE_FALSE(line_err.has_value());
+    CHECK(line_err.error().message.find("src/pages/bad_line.html:5:1:")
+        != std::string::npos);
+}
+
+TEST_CASE("serve_site refreshes snapshot after rebuild and watches .env and "
+          "decoupled content")
+{
+    const TempDir root("wmake_test_serve_snapshot");
+    const auto site = root.path / "site";
+    const auto out  = root.path / "out";
+
+    write_file(site / ".env", "BANNER=V1\n");
+    write_file(site / "src/pages/index.html",
+        "<html><body><wm-getenv key=\"BANNER\" /></body></html>");
+    write_file(site / "src/pages/docs/[each].html",
+        "---\nsrc: content/docs\n---\n<html><body><wm-md /></body></html>");
+    write_file(site / "content/docs/guide.md", "---\ntitle: G\n---\nDocV1\n");
+
+    std::atomic<int> build_count { 0 };
+    std::mutex ready_mu;
+    std::condition_variable ready_cv;
+    int bound_port = 0;
+
+    wm::ServeOptions opts;
+    opts.build.input_dir  = site;
+    opts.build.output_dir = out;
+    opts.build.run_npm    = false;
+    opts.host             = "127.0.0.1";
+    opts.port             = 0;
+    opts.poll_ms          = 40;
+    opts.live_reload      = false;
+    opts.quiet            = true;
+    opts.on_listening     = [&](int port) {
+        {
+            std::scoped_lock lock(ready_mu);
+            bound_port = port;
+        }
+        ready_cv.notify_all();
+    };
+    opts.on_build_done = [&](const wm::ServeBuildReport&) {
+        build_count.fetch_add(1, std::memory_order_relaxed);
+    };
+
+    std::stop_source stop_src;
+    std::expected<void, std::string> serve_result;
+    std::jthread server_thread(
+        [&] { serve_result = wm::serve_site(opts, stop_src.get_token()); });
+
+    {
+        std::unique_lock lock(ready_mu);
+        REQUIRE(ready_cv.wait_for(
+            lock, std::chrono::seconds(5), [&] { return bound_port > 0; }));
+    }
+
+    httplib::Client cli("127.0.0.1", bound_port);
+    cli.set_connection_timeout(2, 0);
+    cli.set_read_timeout(2, 0);
+
+    // Wait a couple poll intervals to verify no spurious rebuilds
+    std::this_thread::sleep_for(std::chrono::milliseconds(140));
+    CHECK(build_count.load(std::memory_order_relaxed) == 1);
+
+    auto r1 = cli.Get("/");
+    REQUIRE(r1);
+    CHECK(r1->body.find("V1") != std::string::npos);
+
+    // Edit .env -> triggers rebuild
+    write_file(site / ".env", "BANNER=V2\n");
+    CHECK(poll_until([&] {
+        auto r = cli.Get("/");
+        return r && r->status == 200 && r->body.find("V2") != std::string::npos;
+    }));
+
+    // Edit decoupled content/docs/guide.md -> triggers rebuild
+    write_file(site / "content/docs/guide.md", "---\ntitle: G\n---\nDocV2\n");
+    CHECK(poll_until([&] {
+        auto r = cli.Get("/docs/guide/");
+        return r && r->status == 200
+            && r->body.find("DocV2") != std::string::npos;
     }));
 
     stop_src.request_stop();

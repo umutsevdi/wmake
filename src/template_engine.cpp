@@ -11,6 +11,7 @@
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -46,9 +47,11 @@ namespace {
 
     enum IfType : std::uint8_t {
         IF_TYPE_NONE,
+        IF_TYPE_AUTO,
         IF_TYPE_PAGE,
         IF_TYPE_COMP,
         IF_TYPE_ENV,
+        IF_TYPE_SLOT,
     };
 
     enum IfCond : std::uint8_t {
@@ -57,6 +60,10 @@ namespace {
         IF_COND_EQ,
         IF_COND_NEQ,
         IF_COND_MATCH,
+        IF_COND_GT,
+        IF_COND_GTE,
+        IF_COND_LT,
+        IF_COND_LTE,
     };
 
     constexpr std::string_view WM_TAG_PREFIX = "<wm-";
@@ -97,19 +104,24 @@ namespace {
         return names;
     }();
 
-    constexpr std::array<std::pair<std::string_view, IfType>, 3> IF_TYPE_TABLE
+    constexpr std::array<std::pair<std::string_view, IfType>, 4> IF_TYPE_TABLE
         = { {
             { "page", IF_TYPE_PAGE },
             { "comp", IF_TYPE_COMP },
             { "env", IF_TYPE_ENV },
+            { "slot", IF_TYPE_SLOT },
         } };
 
-    constexpr std::array<std::pair<std::string_view, IfCond>, 4> IF_COND_TABLE
+    constexpr std::array<std::pair<std::string_view, IfCond>, 8> IF_COND_TABLE
         = { {
             { "exist", IF_COND_EXIST },
             { "eq", IF_COND_EQ },
             { "neq", IF_COND_NEQ },
             { "match", IF_COND_MATCH },
+            { "gt", IF_COND_GT },
+            { "gte", IF_COND_GTE },
+            { "lt", IF_COND_LT },
+            { "lte", IF_COND_LTE },
         } };
 
     constexpr std::array<std::string_view, 0> NO_ATTRS  = { };
@@ -127,6 +139,8 @@ namespace {
         "depth", "accept", "ignore", "sort", "limit", "paginate" };
     constexpr std::array<std::string_view, 5> ITER_TAG_ATTRS
         = { "type", "scope", "base", "sort", "limit" };
+    constexpr std::array<std::string_view, 5> ITER_JSON_ATTRS
+        = { "type", "src", "key", "sort", "limit" };
     constexpr std::array<std::string_view, 8> ITER_TAG_SORTS = { "tag", "-tag",
         "slug", "-slug", "tag_count", "-tag_count", "count", "-count" };
 
@@ -145,8 +159,23 @@ namespace {
         return lookup_enum(IF_COND_TABLE, name, IF_COND_NONE);
     }
 
-    constexpr bool eval_if_cond(IfCond cond,
-        std::optional<std::string_view> actual,
+    int compare_if_values(std::string_view a, std::string_view b) noexcept
+    {
+        std::int64_t ia = 0;
+        std::int64_t ib = 0;
+        const auto [pa, eca]
+            = std::from_chars(a.data(), a.data() + a.size(), ia);
+        const auto [pb, ecb]
+            = std::from_chars(b.data(), b.data() + b.size(), ib);
+        if (!a.empty() && !b.empty() && eca == std::errc { }
+            && ecb == std::errc { } && pa == a.data() + a.size()
+            && pb == b.data() + b.size()) {
+            return ia < ib ? -1 : (ia > ib ? 1 : 0);
+        }
+        return natural_compare(a, b);
+    }
+
+    bool eval_if_cond(IfCond cond, std::optional<std::string_view> actual,
         std::string_view expected) noexcept
     {
         switch (cond) {
@@ -155,6 +184,18 @@ namespace {
         case IF_COND_NEQ: return actual.value_or("") != expected;
         case IF_COND_MATCH:
             return actual.has_value() && glob_match_any(expected, *actual);
+        case IF_COND_GT:
+            return actual.has_value() && !actual->empty()
+                && compare_if_values(*actual, expected) > 0;
+        case IF_COND_GTE:
+            return actual.has_value() && !actual->empty()
+                && compare_if_values(*actual, expected) >= 0;
+        case IF_COND_LT:
+            return actual.has_value() && !actual->empty()
+                && compare_if_values(*actual, expected) < 0;
+        case IF_COND_LTE:
+            return actual.has_value() && !actual->empty()
+                && compare_if_values(*actual, expected) <= 0;
         case IF_COND_NONE: return false;
         }
         return false;
@@ -426,6 +467,459 @@ namespace {
         return false;
     }
 
+    struct SourceLoc {
+        std::string_view file;
+        std::uint32_t base_line = 0;
+    };
+
+    std::string format_loc(const SourceLoc& loc, TSNode node)
+    {
+        const TSPoint pt        = ts_node_start_point(node);
+        const std::uint32_t ln  = loc.base_line + pt.row + 1;
+        const std::uint32_t col = pt.column + 1;
+        if (loc.file.empty()) {
+            return "line " + std::to_string(ln) + ":" + std::to_string(col);
+        }
+        return std::string(loc.file) + ":" + std::to_string(ln) + ":"
+            + std::to_string(col);
+    }
+
+    struct JsonValue {
+        enum Kind : std::uint8_t {
+            JSON_NULL,
+            JSON_BOOL,
+            JSON_NUMBER,
+            JSON_STRING,
+            JSON_ARRAY,
+            JSON_OBJECT,
+        };
+
+        Kind kind     = JSON_NULL;
+        bool bool_val = false;
+        std::string str_val;
+        std::vector<JsonValue> array_val;
+        std::vector<std::string> object_keys;
+        std::vector<JsonValue> object_vals;
+
+        const JsonValue* find_key(std::string_view key) const noexcept
+        {
+            if (kind != JSON_OBJECT) {
+                return nullptr;
+            }
+            for (std::size_t idx = 0; idx < object_keys.size(); ++idx) {
+                if (object_keys[idx] == key) {
+                    return &object_vals[idx];
+                }
+            }
+            return nullptr;
+        }
+    };
+
+    void append_utf8_codepoint(std::string& out, std::uint32_t cp)
+    {
+        if (cp <= 0x7FU) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp <= 0x7FFU) {
+            out.push_back(static_cast<char>(0xC0U | (cp >> 6U)));
+            out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+        } else if (cp <= 0xFFFFU) {
+            out.push_back(static_cast<char>(0xE0U | (cp >> 12U)));
+            out.push_back(static_cast<char>(0x80U | ((cp >> 6U) & 0x3FU)));
+            out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+        } else if (cp <= 0x10FFFFU) {
+            out.push_back(static_cast<char>(0xF0U | (cp >> 18U)));
+            out.push_back(static_cast<char>(0x80U | ((cp >> 12U) & 0x3FU)));
+            out.push_back(static_cast<char>(0x80U | ((cp >> 6U) & 0x3FU)));
+            out.push_back(static_cast<char>(0x80U | (cp & 0x3FU)));
+        }
+    }
+
+    std::optional<std::uint32_t> parse_hex4(std::string_view sv) noexcept
+    {
+        if (sv.size() < 4) {
+            return std::nullopt;
+        }
+        std::uint32_t val = 0;
+        for (std::size_t k = 0; k < 4; ++k) {
+            const char c = sv[k];
+            val <<= 4U;
+            if (c >= '0' && c <= '9') {
+                val |= static_cast<std::uint32_t>(c - '0');
+            } else if (c >= 'a' && c <= 'f') {
+                val |= static_cast<std::uint32_t>(c - 'a' + 10);
+            } else if (c >= 'A' && c <= 'F') {
+                val |= static_cast<std::uint32_t>(c - 'A' + 10);
+            } else {
+                return std::nullopt;
+            }
+        }
+        return val;
+    }
+
+    void skip_json_ws(std::string_view text, std::size_t& i) noexcept
+    {
+        while (i < text.size()
+            && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n'
+                || text[i] == '\r')) {
+            ++i;
+        }
+    }
+
+    std::expected<std::string, std::string> parse_json_str(
+        std::string_view text, std::size_t& i)
+    {
+        if (i >= text.size() || text[i] != '"') {
+            return std::unexpected("Expected '\"' in JSON string.");
+        }
+        ++i;
+        std::string out;
+        while (i < text.size()) {
+            const char ch = text[i++];
+            if (ch == '"') {
+                return out;
+            }
+            if (static_cast<unsigned char>(ch) < 0x20U) {
+                return std::unexpected("Unescaped control character in JSON.");
+            }
+            if (ch != '\\') {
+                out.push_back(ch);
+                continue;
+            }
+            if (i >= text.size()) {
+                return std::unexpected("Unterminated escape sequence in JSON.");
+            }
+            const char esc = text[i++];
+            switch (esc) {
+            case '"': out.push_back('"'); break;
+            case '\\': out.push_back('\\'); break;
+            case '/': out.push_back('/'); break;
+            case 'b': out.push_back('\b'); break;
+            case 'f': out.push_back('\f'); break;
+            case 'n': out.push_back('\n'); break;
+            case 'r': out.push_back('\r'); break;
+            case 't': out.push_back('\t'); break;
+            case 'u': {
+                if (i + 4 > text.size()) {
+                    return std::unexpected("Truncated \\u escape in JSON.");
+                }
+                const auto cp1 = parse_hex4(text.substr(i, 4));
+                if (!cp1.has_value()) {
+                    return std::unexpected("Invalid \\u hex escape in JSON.");
+                }
+                i += 4;
+                std::uint32_t cp = *cp1;
+                if (cp >= 0xD800U && cp <= 0xDBFFU && i + 6 <= text.size()
+                    && text[i] == '\\' && text[i + 1] == 'u') {
+                    const auto cp2 = parse_hex4(text.substr(i + 2, 4));
+                    if (cp2.has_value() && *cp2 >= 0xDC00U && *cp2 <= 0xDFFFU) {
+                        i += 6;
+                        cp = 0x10000U
+                            + (((cp - 0xD800U) << 10U) | (*cp2 - 0xDC00U));
+                    }
+                }
+                append_utf8_codepoint(out, cp);
+                break;
+            }
+            default:
+                return std::unexpected(
+                    std::format("Invalid escape '\\{}' in JSON.", esc));
+            }
+        }
+        return std::unexpected("Unterminated JSON string.");
+    }
+
+    std::expected<JsonValue, std::string> parse_json(std::string_view text)
+    {
+        if (text.starts_with("\xEF\xBB\xBF")) {
+            text.remove_prefix(3);
+        }
+
+        enum ParseExpect : std::uint8_t {
+            EXPECT_VALUE,
+            EXPECT_OBJ_KEY,
+            EXPECT_AFTER_VALUE,
+        };
+
+        struct OpenContainer {
+            JsonValue val;
+            std::string key;
+        };
+
+        std::vector<OpenContainer> stack;
+        JsonValue root;
+        bool has_root      = false;
+        ParseExpect expect = EXPECT_VALUE;
+        std::size_t i      = 0;
+
+        auto attach = [&](JsonValue&& v) {
+            if (stack.empty()) {
+                root     = std::move(v);
+                has_root = true;
+            } else if (stack.back().val.kind == JsonValue::JSON_ARRAY) {
+                stack.back().val.array_val.push_back(std::move(v));
+            } else {
+                stack.back().val.object_keys.push_back(
+                    std::move(stack.back().key));
+                stack.back().val.object_vals.push_back(std::move(v));
+                stack.back().key.clear();
+            }
+        };
+
+        for (;;) {
+            skip_json_ws(text, i);
+
+            if (expect == EXPECT_VALUE) {
+                if (i >= text.size()) {
+                    return std::unexpected("Unexpected end of JSON input.");
+                }
+                const char ch = text[i];
+                if (ch == '[') {
+                    ++i;
+                    JsonValue arr;
+                    arr.kind = JsonValue::JSON_ARRAY;
+                    skip_json_ws(text, i);
+                    if (i < text.size() && text[i] == ']') {
+                        ++i;
+                        attach(std::move(arr));
+                        expect = EXPECT_AFTER_VALUE;
+                    } else {
+                        stack.push_back(OpenContainer { std::move(arr), { } });
+                    }
+                } else if (ch == '{') {
+                    ++i;
+                    JsonValue obj;
+                    obj.kind = JsonValue::JSON_OBJECT;
+                    skip_json_ws(text, i);
+                    if (i < text.size() && text[i] == '}') {
+                        ++i;
+                        attach(std::move(obj));
+                        expect = EXPECT_AFTER_VALUE;
+                    } else {
+                        stack.push_back(OpenContainer { std::move(obj), { } });
+                        expect = EXPECT_OBJ_KEY;
+                    }
+                } else if (ch == '"') {
+                    auto str = parse_json_str(text, i);
+                    if (!str) {
+                        return std::unexpected(std::move(str.error()));
+                    }
+                    JsonValue v;
+                    v.kind    = JsonValue::JSON_STRING;
+                    v.str_val = std::move(*str);
+                    attach(std::move(v));
+                    expect = EXPECT_AFTER_VALUE;
+                } else if (text.substr(i).starts_with("true")) {
+                    i += 4;
+                    JsonValue v;
+                    v.kind     = JsonValue::JSON_BOOL;
+                    v.bool_val = true;
+                    attach(std::move(v));
+                    expect = EXPECT_AFTER_VALUE;
+                } else if (text.substr(i).starts_with("false")) {
+                    i += 5;
+                    JsonValue v;
+                    v.kind     = JsonValue::JSON_BOOL;
+                    v.bool_val = false;
+                    attach(std::move(v));
+                    expect = EXPECT_AFTER_VALUE;
+                } else if (text.substr(i).starts_with("null")) {
+                    i += 4;
+                    attach(JsonValue { });
+                    expect = EXPECT_AFTER_VALUE;
+                } else if (ch == '-' || (ch >= '0' && ch <= '9')) {
+                    const std::size_t start = i;
+                    if (text[i] == '-') {
+                        ++i;
+                    }
+                    if (i >= text.size() || text[i] < '0' || text[i] > '9') {
+                        return std::unexpected("Invalid number in JSON.");
+                    }
+                    if (text[i] == '0') {
+                        ++i;
+                    } else {
+                        while (i < text.size() && text[i] >= '0'
+                            && text[i] <= '9') {
+                            ++i;
+                        }
+                    }
+                    if (i < text.size() && text[i] == '.') {
+                        ++i;
+                        if (i >= text.size() || text[i] < '0'
+                            || text[i] > '9') {
+                            return std::unexpected("Invalid fraction in JSON.");
+                        }
+                        while (i < text.size() && text[i] >= '0'
+                            && text[i] <= '9') {
+                            ++i;
+                        }
+                    }
+                    if (i < text.size() && (text[i] == 'e' || text[i] == 'E')) {
+                        ++i;
+                        if (i < text.size()
+                            && (text[i] == '+' || text[i] == '-')) {
+                            ++i;
+                        }
+                        if (i >= text.size() || text[i] < '0'
+                            || text[i] > '9') {
+                            return std::unexpected("Invalid exponent in JSON.");
+                        }
+                        while (i < text.size() && text[i] >= '0'
+                            && text[i] <= '9') {
+                            ++i;
+                        }
+                    }
+                    JsonValue v;
+                    v.kind    = JsonValue::JSON_NUMBER;
+                    v.str_val = std::string(text.substr(start, i - start));
+                    attach(std::move(v));
+                    expect = EXPECT_AFTER_VALUE;
+                } else {
+                    return std::unexpected(
+                        std::format("Unexpected character '{}' in JSON.", ch));
+                }
+            } else if (expect == EXPECT_OBJ_KEY) {
+                auto key = parse_json_str(text, i);
+                if (!key) {
+                    return std::unexpected(std::move(key.error()));
+                }
+                stack.back().key = std::move(*key);
+                skip_json_ws(text, i);
+                if (i >= text.size() || text[i] != ':') {
+                    return std::unexpected("Expected ':' after JSON key.");
+                }
+                ++i;
+                expect = EXPECT_VALUE;
+            } else {
+                if (stack.empty()) {
+                    if (i != text.size() || !has_root) {
+                        return std::unexpected(
+                            "Unexpected trailing characters in JSON.");
+                    }
+                    return root;
+                }
+                if (i >= text.size()) {
+                    return std::unexpected("Unterminated JSON container.");
+                }
+                const char ch = text[i];
+                if (stack.back().val.kind == JsonValue::JSON_ARRAY) {
+                    if (ch == ',') {
+                        ++i;
+                        expect = EXPECT_VALUE;
+                    } else if (ch == ']') {
+                        ++i;
+                        JsonValue done = std::move(stack.back().val);
+                        stack.pop_back();
+                        attach(std::move(done));
+                    } else {
+                        return std::unexpected(
+                            "Expected ',' or ']' in JSON array.");
+                    }
+                } else {
+                    if (ch == ',') {
+                        ++i;
+                        expect = EXPECT_OBJ_KEY;
+                    } else if (ch == '}') {
+                        ++i;
+                        JsonValue done = std::move(stack.back().val);
+                        stack.pop_back();
+                        attach(std::move(done));
+                    } else {
+                        return std::unexpected(
+                            "Expected ',' or '}' in JSON object.");
+                    }
+                }
+            }
+        }
+    }
+
+    const JsonValue* resolve_json_path(
+        const JsonValue* root, std::string_view dotted_key) noexcept
+    {
+        const JsonValue* cur = root;
+        while (cur != nullptr && !dotted_key.empty()) {
+            const std::size_t dot      = dotted_key.find('.');
+            const std::string_view seg = dot == std::string_view::npos
+                ? dotted_key
+                : dotted_key.substr(0, dot);
+            cur                        = cur->find_key(seg);
+            if (dot == std::string_view::npos) {
+                break;
+            }
+            dotted_key.remove_prefix(dot + 1);
+        }
+        return cur;
+    }
+
+    std::optional<std::string> json_scalar_to_string(const JsonValue& v)
+    {
+        switch (v.kind) {
+        case JsonValue::JSON_STRING:
+        case JsonValue::JSON_NUMBER: return v.str_val;
+        case JsonValue::JSON_BOOL: return v.bool_val ? "true" : "false";
+        default: return std::nullopt;
+        }
+    }
+
+    void flatten_json_item(const JsonValue& item,
+        std::unordered_map<std::string, std::string>& meta)
+    {
+        if (const auto scalar = json_scalar_to_string(item);
+            scalar.has_value()) {
+            meta["value"] = *scalar;
+            return;
+        }
+        if (item.kind != JsonValue::JSON_OBJECT) {
+            return;
+        }
+
+        std::vector<std::pair<std::string, const JsonValue*>> pending;
+        pending.emplace_back(std::string { }, &item);
+
+        while (!pending.empty()) {
+            auto [prefix, cur] = std::move(pending.back());
+            pending.pop_back();
+            for (std::size_t oi = 0; oi < cur->object_keys.size(); ++oi) {
+                const std::string& k = cur->object_keys[oi];
+                const JsonValue& v   = cur->object_vals[oi];
+                const std::string full_key
+                    = prefix.empty() ? k : (prefix + "." + k);
+                if (const auto scalar = json_scalar_to_string(v);
+                    scalar.has_value()) {
+                    meta[full_key] = *scalar;
+                } else if (v.kind == JsonValue::JSON_OBJECT) {
+                    pending.emplace_back(full_key, &v);
+                } else if (v.kind == JsonValue::JSON_ARRAY) {
+                    std::string joined;
+                    bool all_scalar = !v.array_val.empty();
+                    for (std::size_t idx = 0; idx < v.array_val.size(); ++idx) {
+                        const auto s = json_scalar_to_string(v.array_val[idx]);
+                        if (!s.has_value()) {
+                            all_scalar = false;
+                            break;
+                        }
+                        if (idx > 0) {
+                            joined.append(", ");
+                        }
+                        joined.append(*s);
+                    }
+                    if (all_scalar) {
+                        meta[full_key] = std::move(joined);
+                    }
+                }
+            }
+        }
+    }
+
+    void bind_loop_meta(std::unordered_map<std::string, std::string>& meta,
+        std::size_t idx, std::size_t total)
+    {
+        meta["index"]  = std::to_string(idx);
+        meta["index1"] = std::to_string(idx + 1);
+        meta["first"]  = (idx == 0) ? "true" : "false";
+        meta["last"]   = (idx + 1 == total) ? "true" : "false";
+        meta["count"]  = std::to_string(total);
+    }
+
     std::size_t parse_size_attr(TSNode open_tag, std::string_view src,
         std::string_view attr_name, std::size_t fallback) noexcept
     {
@@ -446,10 +940,16 @@ namespace {
         const std::vector<MarkdownDoc>& docs,
         const std::filesystem::path& current_dir, TSNode open_tag,
         std::string_view src, std::string_view tag_filter,
-        PaginationState pagination)
+        PaginationState pagination,
+        std::optional<std::string_view> src_override = std::nullopt,
+        const SourceLoc* loc                         = nullptr,
+        std::vector<std::string>* warnings           = nullptr)
     {
         std::filesystem::path base_dir = current_dir;
-        if (const auto src_attr = find_attribute(open_tag, src, "src")) {
+        const auto src_attr            = src_override.has_value()
+            ? src_override
+            : find_attribute(open_tag, src, "src");
+        if (src_attr.has_value()) {
             if (*src_attr == "/") {
                 base_dir = ".";
             } else if (src_attr->starts_with('/')) {
@@ -504,17 +1004,36 @@ namespace {
             const bool descending = sort_attr.front() == '-';
             const std::string key(descending ? sort_attr.substr(1) : sort_attr);
 
+            std::size_t missing = 0;
+            for (const MarkdownDoc* d : matched) {
+                const auto it = d->meta.find(key);
+                if (it == d->meta.end() || it->second.empty()) {
+                    ++missing;
+                }
+            }
+            if (missing > 0 && !matched.empty() && warnings != nullptr
+                && loc != nullptr) {
+                warnings->push_back(std::format(
+                    "{}: sort key '{}' is missing on {}/{} matched items",
+                    format_loc(*loc, open_tag), key, missing, matched.size()));
+            }
+
             std::ranges::stable_sort(matched,
                 [&key, descending](const MarkdownDoc* a, const MarkdownDoc* b) {
-                    const auto ita            = a->meta.find(key);
-                    const auto itb            = b->meta.find(key);
-                    const std::string_view va = ita != a->meta.end()
-                        ? std::string_view(ita->second)
-                        : std::string_view { };
-                    const std::string_view vb = itb != b->meta.end()
-                        ? std::string_view(itb->second)
-                        : std::string_view { };
-                    return descending ? (va > vb) : (va < vb);
+                    const auto ita = a->meta.find(key);
+                    const auto itb = b->meta.find(key);
+                    const bool has_a
+                        = ita != a->meta.end() && !ita->second.empty();
+                    const bool has_b
+                        = itb != b->meta.end() && !itb->second.empty();
+                    if (has_a != has_b) {
+                        return has_a;
+                    }
+                    if (!has_a) {
+                        return false;
+                    }
+                    const int cmp = natural_compare(ita->second, itb->second);
+                    return descending ? (cmp > 0) : (cmp < 0);
                 });
         }
 
@@ -551,6 +1070,8 @@ namespace {
         std::filesystem::path current_dir;
         const MarkdownDoc* active_doc = nullptr;
         std::unordered_map<std::string, std::string> comp_meta;
+        std::shared_ptr<const JsonValue> json_root;
+        const JsonValue* active_json = nullptr;
         std::string slot_html;
         std::string slot_file;
         std::uint32_t slot_base_line = 0;
@@ -558,23 +1079,6 @@ namespace {
         std::unordered_map<std::string, NamedSlotContent> named_slots;
         std::vector<std::string> comp_stack;
     };
-
-    struct SourceLoc {
-        std::string_view file;
-        std::uint32_t base_line = 0;
-    };
-
-    std::string format_loc(const SourceLoc& loc, TSNode node)
-    {
-        const TSPoint pt        = ts_node_start_point(node);
-        const std::uint32_t ln  = loc.base_line + pt.row + 1;
-        const std::uint32_t col = pt.column + 1;
-        if (loc.file.empty()) {
-            return "line " + std::to_string(ln) + ":" + std::to_string(col);
-        }
-        return std::string(loc.file) + ":" + std::to_string(ln) + ":"
-            + std::to_string(col);
-    }
 
     std::string format_code_frame(
         const SourceLoc& loc, TSNode node, std::string_view source)
@@ -882,9 +1386,25 @@ namespace {
         return { };
     }
 
+    std::optional<std::string> lookup_env_value(
+        std::string_view key, const EnvMap* dotenv)
+    {
+        if (auto val = get_env(key); val.has_value()) {
+            return val;
+        }
+        if (dotenv != nullptr) {
+            if (const auto it = dotenv->find(std::string(key));
+                it != dotenv->end()) {
+                return it->second;
+            }
+        }
+        return std::nullopt;
+    }
+
     std::expected<void, std::string> emit_env_lookup(std::string& out,
         TSNode open_tag, std::string_view src, const SourceLoc& loc,
-        EscapeMode mode, std::vector<std::string>* warnings)
+        EscapeMode mode, const EnvMap* dotenv,
+        std::vector<std::string>* warnings)
     {
         if (auto res = validate_allowed_attrs(
                 open_tag, src, loc, "wm-getenv", GETENV_ATTRS);
@@ -912,7 +1432,7 @@ namespace {
             = (raw_attr.has_value() && *raw_attr == "true") ? ESCAPE_NONE
                                                             : mode;
         bool emitted   = false;
-        const auto val = get_env(*key);
+        const auto val = lookup_env_value(*key, dotenv);
         if (val.has_value() && !val->empty()) {
             append_escaped(out, *val, effective_mode);
             emitted = true;
@@ -930,98 +1450,168 @@ namespace {
         return { };
     }
 
-    std::optional<std::string> lookup_if_value(
-        IfType source, std::string_view key, const RenderScope& scope)
+    std::string_view trim_ascii_ws(std::string_view sv) noexcept
     {
-        if (source == IF_TYPE_PAGE) {
+        while (!sv.empty()
+            && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\n'
+                || sv.front() == '\r')) {
+            sv.remove_prefix(1);
+        }
+        while (!sv.empty()
+            && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\n'
+                || sv.back() == '\r')) {
+            sv.remove_suffix(1);
+        }
+        return sv;
+    }
+
+    std::optional<std::string> lookup_if_value(IfType source, IfCond cond,
+        std::string_view key, const RenderScope& scope, const EnvMap* dotenv)
+    {
+        const std::string key_str(key);
+
+        if (source == IF_TYPE_SLOT) {
+            std::string_view raw;
+            if (key.empty()) {
+                raw = scope.slot_html;
+            } else if (const auto it = scope.named_slots.find(key_str);
+                it != scope.named_slots.end()) {
+                raw = it->second.html;
+            }
+            const std::string_view trimmed = trim_ascii_ws(raw);
+            if (trimmed.empty()) {
+                return std::nullopt;
+            }
+            return std::string(trimmed);
+        }
+
+        if (source == IF_TYPE_AUTO || source == IF_TYPE_COMP) {
+            if (const auto it = scope.comp_meta.find(key_str);
+                it != scope.comp_meta.end()) {
+                return it->second;
+            }
+            if (cond == IF_COND_EXIST && scope.active_json != nullptr) {
+                const JsonValue* jv = resolve_json_path(scope.active_json, key);
+                if (jv != nullptr && jv->kind == JsonValue::JSON_ARRAY
+                    && !jv->array_val.empty()) {
+                    return std::to_string(jv->array_val.size());
+                }
+            }
+            if (source == IF_TYPE_COMP) {
+                return std::nullopt;
+            }
+        }
+
+        if (source == IF_TYPE_AUTO || source == IF_TYPE_PAGE) {
             if (scope.active_doc == nullptr) {
                 return std::nullopt;
             }
-            if (const auto it = scope.active_doc->meta.find(std::string(key));
+            if (const auto it = scope.active_doc->meta.find(key_str);
                 it != scope.active_doc->meta.end()) {
                 return it->second;
             }
             return std::nullopt;
         }
-        if (source == IF_TYPE_COMP) {
-            if (const auto it = scope.comp_meta.find(std::string(key));
-                it != scope.comp_meta.end()) {
-                return it->second;
-            }
+
+        if (source == IF_TYPE_ENV) {
+            return lookup_env_value(key, dotenv);
+        }
+
+        return std::nullopt;
+    }
+
+    std::optional<std::string_view> extract_unclosed_wm_tag(
+        std::string_view attr_inner) noexcept
+    {
+        const std::size_t pos = attr_inner.rfind(WM_TAG_PREFIX);
+        if (pos == std::string_view::npos) {
             return std::nullopt;
         }
-        if (source == IF_TYPE_ENV) {
-            return get_env(key);
+        if (attr_inner.find('>', pos) != std::string_view::npos) {
+            return std::nullopt;
+        }
+        std::size_t end = pos + 1;
+        while (end < attr_inner.size() && attr_inner[end] != ' '
+            && attr_inner[end] != '\t' && attr_inner[end] != '\n'
+            && attr_inner[end] != '\r' && attr_inner[end] != '/'
+            && attr_inner[end] != '>') {
+            ++end;
+        }
+        return attr_inner.substr(pos + 1, end - (pos + 1));
+    }
+
+    std::optional<std::string> check_subtree_attr_wm_error(
+        TSNode root, std::string_view source, const SourceLoc& loc)
+    {
+        std::vector<TSNode> stack;
+        stack.push_back(root);
+        while (!stack.empty()) {
+            const TSNode cur = stack.back();
+            stack.pop_back();
+            if (std::string_view(ts_node_type(cur))
+                == "quoted_attribute_value") {
+                const std::string_view raw   = node_text(cur, source);
+                const std::string_view inner = unquote(raw);
+                if (const auto tag = extract_unclosed_wm_tag(inner);
+                    tag.has_value()) {
+                    return format_error(loc, cur, source,
+                        std::format(
+                            "Unclosed <{}> tag inside attribute value (likely "
+                            "a quote collision).",
+                            *tag),
+                        std::format(
+                            "Use single quotes inside double-quoted attributes "
+                            "(or vice versa), e.g. attr=\"...<{} ...>...\".",
+                            *tag));
+                }
+            }
+            const std::uint32_t count = ts_node_child_count(cur);
+            for (std::uint32_t i = count; i > 0; --i) {
+                stack.push_back(ts_node_child(cur, i - 1));
+            }
         }
         return std::nullopt;
     }
 
-    std::expected<std::string, std::string> expand_inline_meta(
-        std::string_view raw, const RenderScope& scope, const SourceLoc& loc,
-        std::vector<std::string>* warnings)
+    std::expected<std::string, std::string> load_resource_text(
+        std::string_view resolved_src, const std::filesystem::path& input_dir,
+        const SourceLoc& loc, TSNode open_tag, std::string_view source,
+        std::string_view tag_name)
     {
-        if (raw.find(WM_TAG_PREFIX) == std::string_view::npos) {
-            return std::string(raw);
+        if (resolved_src.starts_with("http://")
+            || resolved_src.starts_with("https://")) {
+            return fetch_url(resolved_src);
         }
 
-        auto tree = parse_html_tree(raw);
-        if (!tree) {
-            return std::string(raw);
+        std::string_view rel(resolved_src);
+        while (!rel.empty() && (rel.front() == '/' || rel.front() == '\\')) {
+            rel.remove_prefix(1);
         }
-
-        std::string out;
-        out.reserve(raw.size());
-
-        std::vector<TSNode> nodes;
-        nodes.push_back(ts_tree_root_node(tree.get()));
-        std::uint32_t cursor = 0;
-
-        while (!nodes.empty()) {
-            const TSNode node = nodes.back();
-            nodes.pop_back();
-
-            const std::uint32_t start   = ts_node_start_byte(node);
-            const std::uint32_t end     = ts_node_end_byte(node);
-            const std::string_view type = ts_node_type(node);
-
-            if (type == "element") {
-                const TagInfo info = inspect_element(node, raw);
-                const TagKind kind = classify_tag(info.name);
-                if (kind == TAG_META || kind == TAG_GETENV) {
-                    if (start > cursor) {
-                        out.append(raw.data() + cursor, start - cursor);
-                    }
-                    auto res = (kind == TAG_GETENV)
-                        ? emit_env_lookup(out, info.open_tag, raw, loc,
-                              ESCAPE_NONE, warnings)
-                        : emit_meta_lookup(out, scope, info.open_tag, raw, loc,
-                              ESCAPE_NONE, warnings);
-                    if (!res) {
-                        return std::unexpected(std::move(res.error()));
-                    }
-                    cursor = end;
-                    continue;
-                }
-                if (info.name.starts_with("wm-")) {
-                    return std::unexpected(format_error(loc, info.open_tag, raw,
-                        std::format(
-                            "Tag <{}> cannot be used inside an attribute.",
-                            info.name),
-                        "Only <wm-meta> and <wm-getenv> are supported inside "
-                        "attribute values."));
+        const auto rel_path = std::filesystem::path(rel).lexically_normal();
+        bool escapes        = rel_path.empty() || rel_path.is_absolute();
+        if (!escapes) {
+            for (const auto& part : rel_path) {
+                if (part == "..") {
+                    escapes = true;
+                    break;
                 }
             }
-
-            const std::uint32_t child_count = ts_node_child_count(node);
-            for (std::uint32_t i = child_count; i > 0; --i) {
-                nodes.push_back(ts_node_child(node, i - 1));
-            }
         }
-
-        if (cursor < raw.size()) {
-            out.append(raw.data() + cursor, raw.size() - cursor);
+        std::error_code ec;
+        const auto base_dir = std::filesystem::weakly_canonical(input_dir, ec);
+        const auto candidate
+            = std::filesystem::weakly_canonical(base_dir / rel_path, ec);
+        if (!escapes && (ec || !is_path_within(candidate, base_dir))) {
+            escapes = true;
         }
-        return out;
+        if (escapes) {
+            return std::unexpected(format_error(loc, open_tag, source,
+                std::format("<{}> path '{}' escapes the site root directory.",
+                    tag_name, resolved_src),
+                "Use a relative path inside the site directory, e.g. "
+                "src=\"data/items.json\"."));
+        }
+        return read_file(candidate);
     }
 
     struct RenderFrame {
@@ -1030,26 +1620,40 @@ namespace {
         std::uint32_t base_line = 0;
         std::unique_ptr<TSTree, TreeDeleter> tree;
         std::vector<TSNode> nodes;
-        std::uint32_t cursor = 0;
-        std::size_t scope_id = 0;
-        char wrap_quote      = '\0';
+        std::uint32_t cursor   = 0;
+        std::size_t scope_id   = 0;
+        char wrap_quote        = '\0';
+        EscapeMode escape_mode = ESCAPE_HTML;
+        bool capture_output    = false;
+        bool capture_started   = false;
+        std::function<std::expected<void, std::string>(std::string&&)>
+            on_complete;
     };
 
     RenderFrame make_frame(std::string source, std::size_t scope_id,
         std::string file_name, std::uint32_t base_line = 0,
-        char wrap_quote = '\0')
+        char wrap_quote = '\0', EscapeMode escape_mode = ESCAPE_HTML)
     {
         RenderFrame frame;
-        frame.source     = std::move(source);
-        frame.file_name  = std::move(file_name);
-        frame.base_line  = base_line;
-        frame.scope_id   = scope_id;
-        frame.wrap_quote = wrap_quote;
+        frame.source      = std::move(source);
+        frame.file_name   = std::move(file_name);
+        frame.base_line   = base_line;
+        frame.scope_id    = scope_id;
+        frame.wrap_quote  = wrap_quote;
+        frame.escape_mode = escape_mode;
 
         frame.tree = parse_html_tree(frame.source);
         if (frame.tree) {
             frame.nodes.push_back(ts_tree_root_node(frame.tree.get()));
         }
+        return frame;
+    }
+
+    RenderFrame make_callback_frame(
+        std::function<std::expected<void, std::string>(std::string&&)> cb)
+    {
+        RenderFrame frame;
+        frame.on_complete = std::move(cb);
         return frame;
     }
 
@@ -1107,30 +1711,87 @@ namespace {
         return { };
     }
 
+    using EvalAttrMap = std::unordered_map<std::string, std::string>;
+
     struct TemplateVm {
         const RenderContext& ctx;
         std::vector<RenderScope> scopes;
         std::deque<RenderFrame> frames;
-        std::string output;
+        std::vector<std::string> output_stack;
+
+        std::string& out() { return output_stack.back(); }
 
         void flush_verbatim(const RenderFrame& frame, std::uint32_t upto)
         {
             if (upto > frame.cursor) {
-                output.append(
+                out().append(
                     frame.source.data() + frame.cursor, upto - frame.cursor);
             }
         }
 
-        std::expected<void, std::string> handle_if(
-            TSNode node, const TagInfo& info, const RenderFrame& frame)
+        std::expected<void, std::string> eval_attrs_then(
+            const RenderFrame& frame, TSNode open_tag,
+            std::function<std::expected<void, std::string>(const EvalAttrMap&)>
+                finish)
         {
             const std::string_view source = frame.source;
             const SourceLoc loc { frame.file_name, frame.base_line };
-            if (auto res = validate_allowed_attrs(
-                    info.open_tag, source, loc, "wm-if", IF_ATTRS);
-                !res) {
-                return res;
+            if (const auto err
+                = check_subtree_attr_wm_error(open_tag, source, loc);
+                err.has_value()) {
+                return std::unexpected(*err);
             }
+
+            const auto attrs = collect_attributes(open_tag, source);
+            auto resolved    = std::make_shared<EvalAttrMap>();
+            std::vector<std::pair<std::string, std::string>> dynamic_attrs;
+            for (const TagAttribute& attr : attrs) {
+                if (attr.value.find(WM_TAG_PREFIX) != std::string_view::npos) {
+                    dynamic_attrs.emplace_back(
+                        std::string(attr.name), std::string(attr.value));
+                } else {
+                    resolved->emplace(
+                        std::string(attr.name), std::string(attr.value));
+                }
+            }
+
+            if (dynamic_attrs.empty()) {
+                return finish(*resolved);
+            }
+
+            const std::uint32_t tag_line
+                = frame.base_line + ts_node_start_point(open_tag).row;
+            const std::size_t caller_scope = frame.scope_id;
+            const std::string caller_file  = frame.file_name;
+
+            frames.push_back(make_callback_frame(
+                [resolved, finish = std::move(finish)](
+                    std::string&&) mutable { return finish(*resolved); }));
+
+            for (auto it = dynamic_attrs.rbegin(); it != dynamic_attrs.rend();
+                ++it) {
+                RenderFrame attr_frame    = make_frame(it->second, caller_scope,
+                    caller_file, tag_line, '\0', ESCAPE_NONE);
+                attr_frame.capture_output = true;
+                std::string key           = it->first;
+                attr_frame.on_complete    = [resolved, key = std::move(key)](
+                                                std::string&& val) mutable
+                    -> std::expected<void, std::string> {
+                    resolved->insert_or_assign(key, std::move(val));
+                    return { };
+                };
+                frames.push_back(std::move(attr_frame));
+            }
+            return { };
+        }
+
+        std::expected<void, std::string> finish_if(TSNode node,
+            const TagInfo& info, const RenderFrame& frame,
+            const EvalAttrMap& resolved)
+        {
+            const std::string_view source = frame.source;
+            const SourceLoc loc { frame.file_name, frame.base_line };
+
             const auto cond_attr
                 = find_attribute(info.open_tag, source, "cond");
             const auto type_attr
@@ -1138,7 +1799,10 @@ namespace {
             const auto key_attr = find_attribute(info.open_tag, source, "key");
 
             const IfCond if_cond = classify_if_cond(cond_attr.value_or(""));
-            const IfType if_type = classify_if_type(type_attr.value_or(""));
+            const IfType if_type
+                = (!type_attr.has_value() || type_attr->empty())
+                ? IF_TYPE_AUTO
+                : classify_if_type(*type_attr);
 
             if (if_cond == IF_COND_NONE) {
                 const std::string msg
@@ -1146,28 +1810,27 @@ namespace {
                     ? "<wm-if> is missing the required 'cond' attribute."
                     : std::format("<wm-if> has unknown cond '{}'.", *cond_attr);
                 return std::unexpected(format_error(loc, info.open_tag, source,
-                    msg, "Use cond=\"exist\", \"eq\", \"neq\", or \"match\"."));
+                    msg,
+                    "Use cond=\"exist\", \"eq\", \"neq\", \"match\", \"gt\", "
+                    "\"gte\", \"lt\", or \"lte\"."));
             }
             if (if_type == IF_TYPE_NONE) {
-                const std::string msg
-                    = (!type_attr.has_value() || type_attr->empty())
-                    ? "<wm-if> is missing the required 'type' attribute."
-                    : std::format("<wm-if> has unknown type '{}'.", *type_attr);
-                return std::unexpected(
-                    format_error(loc, info.open_tag, source, msg,
-                        "Use type=\"page\" (frontmatter), \"comp\" (component "
-                        "args), or \"env\" (environment)."));
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    std::format("<wm-if> has unknown type '{}'.",
+                        type_attr.value_or("")),
+                    "Use type=\"page\", \"comp\", \"env\", or \"slot\" (or "
+                    "omit type to check comp then page)."));
             }
-            if (!key_attr.has_value() || key_attr->empty()) {
+            if (if_type != IF_TYPE_SLOT
+                && (!key_attr.has_value() || key_attr->empty())) {
                 return std::unexpected(format_error(loc, info.open_tag, source,
                     "<wm-if> is missing the required 'key' attribute.",
                     "Specify the key to test, e.g. <wm-if cond=\"exist\" "
-                    "type=\"page\" key=\"author\">."));
+                    "key=\"author\">."));
             }
 
-            const auto val_attr
-                = find_attribute(info.open_tag, source, "value");
-            if (if_cond != IF_COND_EXIST && !val_attr.has_value()) {
+            const auto val_it = resolved.find("value");
+            if (if_cond != IF_COND_EXIST && val_it == resolved.end()) {
                 return std::unexpected(format_error(loc, info.open_tag, source,
                     std::format(
                         "<wm-if cond=\"{}\"> requires a 'value' attribute.",
@@ -1175,33 +1838,30 @@ namespace {
                     "Provide value=\"...\" to compare against, or use "
                     "cond=\"exist\"."));
             }
-            if (if_cond == IF_COND_EXIST && val_attr.has_value()
+            if (if_cond == IF_COND_EXIST && val_it != resolved.end()
                 && ctx.warnings != nullptr) {
                 ctx.warnings->push_back(format_loc(loc, info.open_tag)
                     + ": 'value' attribute on <wm-if cond=\"exist\"> is "
                       "ignored");
             }
 
-            const SourceLoc tag_loc { frame.file_name,
-                frame.base_line + ts_node_start_point(info.open_tag).row };
-            std::string expected;
-            if (val_attr.has_value()) {
-                auto exp_res = expand_inline_meta(
-                    *val_attr, scopes[frame.scope_id], tag_loc, ctx.warnings);
-                if (!exp_res) {
-                    return std::unexpected(std::move(exp_res.error()));
-                }
-                expected = std::move(*exp_res);
-            }
-
-            const auto actual
-                = lookup_if_value(if_type, *key_attr, scopes[frame.scope_id]);
+            const std::string_view expected = val_it != resolved.end()
+                ? std::string_view(val_it->second)
+                : std::string_view { };
+            const std::string_view key_sv   = key_attr.value_or("");
+            const auto actual               = lookup_if_value(
+                if_type, if_cond, key_sv, scopes[frame.scope_id], ctx.dotenv);
             const std::optional<std::string_view> actual_sv = actual.has_value()
                 ? std::optional<std::string_view>(*actual)
                 : std::nullopt;
             const bool matched = eval_if_cond(if_cond, actual_sv, expected);
 
             if (!info.close_tag.has_value()) {
+                if (const auto err
+                    = check_subtree_attr_wm_error(node, source, loc);
+                    err.has_value()) {
+                    return std::unexpected(*err);
+                }
                 return std::unexpected(format_error(loc, info.open_tag, source,
                     "<wm-if> has no closing </wm-if> tag.",
                     "Wrap conditional content between <wm-if ...> and "
@@ -1251,7 +1911,7 @@ namespace {
                 }
                 if (!body.empty()) {
                     frames.push_back(make_frame(std::move(body), frame.scope_id,
-                        frame.file_name, body_line));
+                        frame.file_name, body_line, '\0', frame.escape_mode));
                 }
             } else if (!matched && else_node.has_value()) {
                 const TagInfo else_info = inspect_element(*else_node, source);
@@ -1265,7 +1925,8 @@ namespace {
                     if (ee > es) {
                         frames.push_back(
                             make_frame(std::string(source.data() + es, ee - es),
-                                frame.scope_id, frame.file_name, else_line));
+                                frame.scope_id, frame.file_name, else_line,
+                                '\0', frame.escape_mode));
                     }
                 }
             }
@@ -1273,22 +1934,41 @@ namespace {
             return { };
         }
 
-        std::expected<void, std::string> handle_comp(
+        std::expected<void, std::string> handle_if(
             TSNode node, const TagInfo& info, const RenderFrame& frame)
         {
             const std::string_view source = frame.source;
             const SourceLoc loc { frame.file_name, frame.base_line };
-            const auto src_attr = find_attribute(info.open_tag, source, "src");
-            if (!src_attr.has_value() || src_attr->empty()) {
+            if (auto res = validate_allowed_attrs(
+                    info.open_tag, source, loc, "wm-if", IF_ATTRS);
+                !res) {
+                return res;
+            }
+            const RenderFrame* frame_ptr = &frame;
+            return eval_attrs_then(frame, info.open_tag,
+                [this, node, info, frame_ptr](const EvalAttrMap& resolved) {
+                    return finish_if(node, info, *frame_ptr, resolved);
+                });
+        }
+
+        std::expected<void, std::string> finish_comp(TSNode node,
+            const TagInfo& info, const RenderFrame& frame,
+            const EvalAttrMap& resolved_attrs)
+        {
+            const std::string_view source = frame.source;
+            const SourceLoc loc { frame.file_name, frame.base_line };
+            const auto src_it = resolved_attrs.find("src");
+            if (src_it == resolved_attrs.end() || src_it->second.empty()) {
                 return std::unexpected(format_error(loc, info.open_tag, source,
                     "<wm-comp> is missing the required 'src' attribute.",
                     "Pass a component path under src/comp/, e.g. <wm-comp "
                     "src=\"/base.html\">."));
             }
 
-            const auto resolved = resolve_component(ctx.components, *src_attr);
+            const std::string& src_val = src_it->second;
+            const auto resolved = resolve_component(ctx.components, src_val);
             if (!resolved.has_value()) {
-                const auto norm = normalize_comp_key(*src_attr);
+                const auto norm = normalize_comp_key(src_val);
                 std::string expected_path;
                 if (norm.has_value()) {
                     expected_path = "src/comp/" + *norm;
@@ -1297,9 +1977,9 @@ namespace {
                     }
                 }
                 const std::string msg  = expected_path.empty()
-                    ? std::format("Component not found: '{}'.", *src_attr)
+                    ? std::format("Component not found: '{}'.", src_val)
                     : std::format("Component not found: '{}' (expected {}).",
-                          *src_attr, expected_path);
+                          src_val, expected_path);
                 const std::string hint = expected_path.empty()
                     ? "Check the src=\"...\" path; components live under "
                       "src/comp/."
@@ -1329,25 +2009,18 @@ namespace {
             RenderScope child_scope;
             child_scope.current_dir = scopes[frame.scope_id].current_dir;
             child_scope.active_doc  = scopes[frame.scope_id].active_doc;
+            child_scope.json_root   = scopes[frame.scope_id].json_root;
+            child_scope.active_json = scopes[frame.scope_id].active_json;
             child_scope.slot_scope  = frame.scope_id;
             child_scope.slot_file   = frame.file_name;
             child_scope.comp_stack  = parent_stack;
             child_scope.comp_stack.push_back(comp_key);
 
-            const SourceLoc tag_loc { frame.file_name,
-                frame.base_line + ts_node_start_point(info.open_tag).row };
-            for (const TagAttribute& attr :
-                collect_attributes(info.open_tag, source)) {
-                if (attr.name == "src") {
+            for (const auto& [k, v] : resolved_attrs) {
+                if (k == "src") {
                     continue;
                 }
-                auto expanded = expand_inline_meta(
-                    attr.value, scopes[frame.scope_id], tag_loc, ctx.warnings);
-                if (!expanded) {
-                    return std::unexpected(std::move(expanded.error()));
-                }
-                child_scope.comp_meta.emplace(
-                    std::string(attr.name), std::move(*expanded));
+                child_scope.comp_meta.emplace(k, v);
             }
 
             if (info.close_tag.has_value()) {
@@ -1386,6 +2059,11 @@ namespace {
                                 "name=\"head\">...</wm-slot>."));
                     }
                     if (!ch_info.close_tag.has_value()) {
+                        if (const auto err
+                            = check_subtree_attr_wm_error(ch, source, loc);
+                            err.has_value()) {
+                            return std::unexpected(*err);
+                        }
                         return std::unexpected(format_error(loc,
                             ch_info.open_tag, source,
                             "<wm-slot> has no closing </wm-slot> tag.",
@@ -1426,8 +2104,63 @@ namespace {
 
             const std::size_t child_id = scopes.size();
             scopes.push_back(std::move(child_scope));
-            frames.push_back(
-                make_frame(*comp_html, child_id, "src/comp/" + comp_key, 0));
+            frames.push_back(make_frame(*comp_html, child_id,
+                "src/comp/" + comp_key, 0, '\0', frame.escape_mode));
+            return { };
+        }
+
+        std::expected<void, std::string> handle_comp(
+            TSNode node, const TagInfo& info, const RenderFrame& frame)
+        {
+            const RenderFrame* frame_ptr = &frame;
+            return eval_attrs_then(frame, info.open_tag,
+                [this, node, info, frame_ptr](const EvalAttrMap& resolved) {
+                    return finish_comp(node, info, *frame_ptr, resolved);
+                });
+        }
+
+        std::expected<void, std::string> finish_fetch(const TagInfo& info,
+            const RenderFrame& frame, const EvalAttrMap& resolved)
+        {
+            const std::string_view source = frame.source;
+            const SourceLoc loc { frame.file_name, frame.base_line };
+            const auto src_it = resolved.find("src");
+            if (src_it == resolved.end() || src_it->second.empty()) {
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    "<wm-fetch> is missing the required 'src' attribute.",
+                    "Provide a file path relative to the site root or an "
+                    "http(s):// URL."));
+            }
+
+            const std::string& resolved_src = src_it->second;
+            const auto fallback
+                = find_attribute(info.open_tag, source, "default");
+            const auto esc_attr
+                = find_attribute(info.open_tag, source, "escape");
+            const EscapeMode mode
+                = (esc_attr.has_value() && *esc_attr == "true") ? ESCAPE_HTML
+                                                                : ESCAPE_NONE;
+
+            auto fetched = load_resource_text(resolved_src, ctx.input_dir, loc,
+                info.open_tag, source, "wm-fetch");
+
+            if (!fetched) {
+                if (fetched.error().find("escapes the site root directory")
+                    != std::string::npos) {
+                    return std::unexpected(std::move(fetched.error()));
+                }
+                if (fallback.has_value()) {
+                    append_escaped(out(), *fallback, mode);
+                    return { };
+                }
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    std::format("<wm-fetch> failed to load '{}': {}",
+                        resolved_src, fetched.error()),
+                    "Check the file path or URL, or add default=\"...\" as a "
+                    "fallback."));
+            }
+
+            append_escaped(out(), *fetched, mode);
             return { };
         }
 
@@ -1446,89 +2179,15 @@ namespace {
                 !res) {
                 return res;
             }
-            const auto src_attr = find_attribute(info.open_tag, source, "src");
-            if (!src_attr.has_value() || src_attr->empty()) {
-                return std::unexpected(format_error(loc, info.open_tag, source,
-                    "<wm-fetch> is missing the required 'src' attribute.",
-                    "Provide a file path relative to the site root or an "
-                    "http(s):// URL."));
-            }
-
-            const SourceLoc tag_loc { frame.file_name,
-                frame.base_line + ts_node_start_point(info.open_tag).row };
-            auto resolved_res = expand_inline_meta(
-                *src_attr, scopes[frame.scope_id], tag_loc, ctx.warnings);
-            if (!resolved_res) {
-                return std::unexpected(std::move(resolved_res.error()));
-            }
-            const std::string resolved_src = std::move(*resolved_res);
-            const auto fallback
-                = find_attribute(info.open_tag, source, "default");
-            const auto esc_attr
-                = find_attribute(info.open_tag, source, "escape");
-            const EscapeMode mode
-                = (esc_attr.has_value() && *esc_attr == "true") ? ESCAPE_HTML
-                                                                : ESCAPE_NONE;
-
-            std::expected<std::string, std::string> fetched;
-            if (resolved_src.starts_with("http://")
-                || resolved_src.starts_with("https://")) {
-                fetched = fetch_url(resolved_src);
-            } else {
-                std::string_view rel(resolved_src);
-                while (!rel.empty()
-                    && (rel.front() == '/' || rel.front() == '\\')) {
-                    rel.remove_prefix(1);
-                }
-                const auto rel_path
-                    = std::filesystem::path(rel).lexically_normal();
-                bool escapes = rel_path.empty() || rel_path.is_absolute();
-                if (!escapes) {
-                    for (const auto& part : rel_path) {
-                        if (part == "..") {
-                            escapes = true;
-                            break;
-                        }
-                    }
-                }
-                std::error_code ec;
-                const auto base_dir
-                    = std::filesystem::weakly_canonical(ctx.input_dir, ec);
-                const auto candidate = std::filesystem::weakly_canonical(
-                    base_dir / rel_path, ec);
-                if (!escapes && (ec || !is_path_within(candidate, base_dir))) {
-                    escapes = true;
-                }
-                if (escapes) {
-                    return std::unexpected(format_error(loc, info.open_tag,
-                        source,
-                        std::format("<wm-fetch> path '{}' escapes the site "
-                                    "root directory.",
-                            resolved_src),
-                        "Use a relative path inside the site directory, e.g. "
-                        "src=\"static/logo.svg\"."));
-                }
-                fetched = read_file(candidate);
-            }
-
-            if (!fetched) {
-                if (fallback.has_value()) {
-                    append_escaped(output, *fallback, mode);
-                    return { };
-                }
-                return std::unexpected(format_error(loc, info.open_tag, source,
-                    std::format("<wm-fetch> failed to load '{}': {}",
-                        resolved_src, fetched.error()),
-                    "Check the file path or URL, or add default=\"...\" as a "
-                    "fallback."));
-            }
-
-            append_escaped(output, *fetched, mode);
-            return { };
+            const RenderFrame* frame_ptr = &frame;
+            return eval_attrs_then(frame, info.open_tag,
+                [this, info, frame_ptr](const EvalAttrMap& resolved) {
+                    return finish_fetch(info, *frame_ptr, resolved);
+                });
         }
 
         std::expected<void, std::string> handle_iter_tags(
-            const TagInfo& info, const RenderFrame& frame)
+            TSNode node, const TagInfo& info, const RenderFrame& frame)
         {
             const std::string_view source = frame.source;
             const SourceLoc loc { frame.file_name, frame.base_line };
@@ -1570,6 +2229,11 @@ namespace {
             }
 
             if (!info.close_tag.has_value()) {
+                if (const auto err
+                    = check_subtree_attr_wm_error(node, source, loc);
+                    err.has_value()) {
+                    return std::unexpected(*err);
+                }
                 return std::unexpected(format_error(loc, info.open_tag, source,
                     "<wm-iter> has no closing </wm-iter> tag.",
                     "Place repeated content between <wm-iter ...> and "
@@ -1639,48 +2303,208 @@ namespace {
             const std::string body(
                 source.data() + body_start, body_end - body_start);
 
-            for (auto it = items.rbegin(); it != items.rend(); ++it) {
-                RenderScope iter_scope            = scopes[frame.scope_id];
-                iter_scope.comp_meta["tag"]       = it->display;
-                iter_scope.comp_meta["tag_slug"]  = it->slug;
-                iter_scope.comp_meta["tag_url"]   = base + "/" + it->slug + "/";
-                iter_scope.comp_meta["tag_count"] = std::to_string(it->count);
-                const std::size_t iter_id         = scopes.size();
+            const std::size_t total = items.size();
+            for (std::size_t rev = total; rev > 0; --rev) {
+                const std::size_t idx            = rev - 1;
+                const TagSummary& item           = items[idx];
+                RenderScope iter_scope           = scopes[frame.scope_id];
+                iter_scope.comp_meta["tag"]      = item.display;
+                iter_scope.comp_meta["tag_slug"] = item.slug;
+                iter_scope.comp_meta["tag_url"]  = base + "/" + item.slug + "/";
+                iter_scope.comp_meta["tag_count"] = std::to_string(item.count);
+                bind_loop_meta(iter_scope.comp_meta, idx, total);
+                const std::size_t iter_id = scopes.size();
                 scopes.push_back(std::move(iter_scope));
-                frames.push_back(
-                    make_frame(body, iter_id, frame.file_name, body_line));
+                frames.push_back(make_frame(body, iter_id, frame.file_name,
+                    body_line, '\0', frame.escape_mode));
             }
             return { };
         }
 
-        std::expected<void, std::string> handle_iter(
-            const TagInfo& info, const RenderFrame& frame)
+        std::expected<void, std::string> finish_iter_json(TSNode node,
+            const TagInfo& info, const RenderFrame& frame,
+            const EvalAttrMap& resolved)
         {
             const std::string_view source = frame.source;
             const SourceLoc loc { frame.file_name, frame.base_line };
-            const auto type_attr
-                = find_attribute(info.open_tag, source, "type");
-            if (type_attr.has_value()) {
-                if (*type_attr == "tags") {
-                    return handle_iter_tags(info, frame);
+
+            const auto limit_res = validate_uint_attr(info.open_tag, source,
+                loc, "wm-iter", "limit", 0, std::size_t { 1000000 }, 0);
+            if (!limit_res) {
+                return std::unexpected(limit_res.error());
+            }
+
+            if (!info.close_tag.has_value()) {
+                if (const auto err
+                    = check_subtree_attr_wm_error(node, source, loc);
+                    err.has_value()) {
+                    return std::unexpected(*err);
                 }
-                if (*type_attr != "files") {
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    "<wm-iter> has no closing </wm-iter> tag.",
+                    "Place repeated content between <wm-iter ...> and "
+                    "</wm-iter>."));
+            }
+
+            const std::uint32_t body_start = ts_node_end_byte(info.open_tag);
+            const std::uint32_t body_end = ts_node_start_byte(*info.close_tag);
+            if (body_end < body_start) {
+                return { };
+            }
+
+            std::shared_ptr<const JsonValue> root_owner;
+            const JsonValue* base_val = nullptr;
+
+            const auto src_it = resolved.find("src");
+            if (src_it != resolved.end() && !src_it->second.empty()) {
+                auto fetched = load_resource_text(src_it->second, ctx.input_dir,
+                    loc, info.open_tag, source, "wm-iter");
+                if (!fetched) {
+                    if (fetched.error().find("escapes the site root directory")
+                        != std::string::npos) {
+                        return std::unexpected(std::move(fetched.error()));
+                    }
                     return std::unexpected(format_error(loc, info.open_tag,
                         source,
                         std::format(
-                            "Invalid type '{}' on <wm-iter>.", *type_attr),
-                        "Expected type=\"files\" (default) or type=\"tags\"."));
+                            "<wm-iter type=\"json\"> failed to load '{}': {}",
+                            src_it->second, fetched.error()),
+                        "Check the JSON file path or URL."));
                 }
+                auto parsed = parse_json(*fetched);
+                if (!parsed) {
+                    return std::unexpected(format_error(loc, info.open_tag,
+                        source,
+                        std::format(
+                            "<wm-iter type=\"json\"> failed to parse '{}': {}",
+                            src_it->second, parsed.error()),
+                        "Ensure the source contains valid JSON."));
+                }
+                root_owner
+                    = std::make_shared<const JsonValue>(std::move(*parsed));
+                base_val = root_owner.get();
+            } else {
+                const auto& cur_scope = scopes[frame.scope_id];
+                if (cur_scope.active_json == nullptr) {
+                    return std::unexpected(format_error(loc, info.open_tag,
+                        source,
+                        "<wm-iter type=\"json\"> is missing the required 'src' "
+                        "attribute.",
+                        "Pass src=\"data/items.json\" (or nest inside an outer "
+                        "<wm-iter type=\"json\"> with key=\"...\")."));
+                }
+                root_owner = cur_scope.json_root;
+                base_val   = cur_scope.active_json;
             }
 
-            if (auto res = validate_allowed_attrs(info.open_tag, source, loc,
-                    "wm-iter", ITER_FILE_ATTRS,
-                    "Allowed attributes for <wm-iter>: type, src, depth, "
-                    "accept, ignore, sort, limit, paginate (use type=\"tags\" "
-                    "for scope/base).");
-                !res) {
-                return res;
+            const JsonValue* target_val = base_val;
+            const auto key_it           = resolved.find("key");
+            if (key_it != resolved.end() && !key_it->second.empty()) {
+                target_val = resolve_json_path(base_val, key_it->second);
+                if (target_val == nullptr
+                    || target_val->kind == JsonValue::JSON_NULL) {
+                    return { };
+                }
+                if (target_val->kind != JsonValue::JSON_ARRAY) {
+                    return std::unexpected(format_error(loc, info.open_tag,
+                        source,
+                        std::format("JSON value at key '{}' is not an array.",
+                            key_it->second),
+                        "Point key=\"...\" at a JSON array field."));
+                }
+            } else if (target_val->kind != JsonValue::JSON_ARRAY) {
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    "JSON root is not an array.",
+                    "Pass key=\"...\" to select a nested array field."));
             }
+
+            std::vector<const JsonValue*> items;
+            items.reserve(target_val->array_val.size());
+            for (const JsonValue& elem : target_val->array_val) {
+                items.push_back(&elem);
+            }
+
+            const auto sort_it = resolved.find("sort");
+            if (sort_it != resolved.end() && !sort_it->second.empty()) {
+                const std::string_view sort_attr = sort_it->second;
+                const bool descending            = sort_attr.front() == '-';
+                const std::string_view sort_key
+                    = descending ? sort_attr.substr(1) : sort_attr;
+
+                auto extract_key
+                    = [&](const JsonValue* elem) -> std::optional<std::string> {
+                    if (sort_key == "value") {
+                        return json_scalar_to_string(*elem);
+                    }
+                    const JsonValue* fv = resolve_json_path(elem, sort_key);
+                    return fv != nullptr ? json_scalar_to_string(*fv)
+                                         : std::nullopt;
+                };
+
+                std::size_t missing = 0;
+                for (const JsonValue* elem : items) {
+                    const auto v = extract_key(elem);
+                    if (!v.has_value() || v->empty()) {
+                        ++missing;
+                    }
+                }
+                if (missing > 0 && !items.empty() && ctx.warnings != nullptr) {
+                    ctx.warnings->push_back(std::format(
+                        "{}: sort key '{}' is missing on {}/{} matched items",
+                        format_loc(loc, info.open_tag), sort_key, missing,
+                        items.size()));
+                }
+
+                std::ranges::stable_sort(
+                    items, [&](const JsonValue* a, const JsonValue* b) {
+                        const auto va    = extract_key(a);
+                        const auto vb    = extract_key(b);
+                        const bool has_a = va.has_value() && !va->empty();
+                        const bool has_b = vb.has_value() && !vb->empty();
+                        if (has_a != has_b) {
+                            return has_a;
+                        }
+                        if (!has_a) {
+                            return false;
+                        }
+                        const int cmp = natural_compare(*va, *vb);
+                        return descending ? (cmp > 0) : (cmp < 0);
+                    });
+            }
+
+            if (*limit_res > 0 && items.size() > *limit_res) {
+                items.resize(*limit_res);
+            }
+
+            const std::uint32_t body_line
+                = frame.base_line + ts_node_end_point(info.open_tag).row;
+            const std::string body(
+                source.data() + body_start, body_end - body_start);
+
+            const std::size_t total = items.size();
+            for (std::size_t rev = total; rev > 0; --rev) {
+                const std::size_t idx  = rev - 1;
+                const JsonValue* item  = items[idx];
+                RenderScope iter_scope = scopes[frame.scope_id];
+                iter_scope.json_root   = root_owner;
+                iter_scope.active_json = item;
+                flatten_json_item(*item, iter_scope.comp_meta);
+                bind_loop_meta(iter_scope.comp_meta, idx, total);
+                const std::size_t iter_id = scopes.size();
+                scopes.push_back(std::move(iter_scope));
+                frames.push_back(make_frame(body, iter_id, frame.file_name,
+                    body_line, '\0', frame.escape_mode));
+            }
+            return { };
+        }
+
+        std::expected<void, std::string> finish_iter_files(TSNode node,
+            const TagInfo& info, const RenderFrame& frame,
+            const EvalAttrMap& resolved)
+        {
+            const std::string_view source = frame.source;
+            const SourceLoc loc { frame.file_name, frame.base_line };
+
             if (auto res = validate_uint_attr(
                     info.open_tag, source, loc, "wm-iter", "depth", 0, 64, 1);
                 !res) {
@@ -1698,6 +2522,11 @@ namespace {
             }
 
             if (!info.close_tag.has_value()) {
+                if (const auto err
+                    = check_subtree_attr_wm_error(node, source, loc);
+                    err.has_value()) {
+                    return std::unexpected(*err);
+                }
                 return std::unexpected(format_error(loc, info.open_tag, source,
                     "<wm-iter> has no closing </wm-iter> tag.",
                     "Place repeated content between <wm-iter ...> and "
@@ -1709,23 +2538,82 @@ namespace {
                 return { };
             }
 
+            std::optional<std::string_view> src_override;
+            if (const auto it = resolved.find("src"); it != resolved.end()) {
+                src_override = it->second;
+            }
+
             const std::uint32_t body_line
                 = frame.base_line + ts_node_end_point(info.open_tag).row;
             const std::string body(
                 source.data() + body_start, body_end - body_start);
             const auto matched
                 = select_iter_docs(ctx.docs, scopes[frame.scope_id].current_dir,
-                    info.open_tag, source, ctx.tag_filter, ctx.pagination);
+                    info.open_tag, source, ctx.tag_filter, ctx.pagination,
+                    src_override, &loc, ctx.warnings);
 
-            for (auto it = matched.rbegin(); it != matched.rend(); ++it) {
-                RenderScope iter_scope    = scopes[frame.scope_id];
-                iter_scope.active_doc     = *it;
+            const std::size_t total = matched.size();
+            for (std::size_t rev = total; rev > 0; --rev) {
+                const std::size_t idx  = rev - 1;
+                RenderScope iter_scope = scopes[frame.scope_id];
+                iter_scope.active_doc  = matched[idx];
+                bind_loop_meta(iter_scope.comp_meta, idx, total);
                 const std::size_t iter_id = scopes.size();
                 scopes.push_back(std::move(iter_scope));
-                frames.push_back(
-                    make_frame(body, iter_id, frame.file_name, body_line));
+                frames.push_back(make_frame(body, iter_id, frame.file_name,
+                    body_line, '\0', frame.escape_mode));
             }
             return { };
+        }
+
+        std::expected<void, std::string> handle_iter(
+            TSNode node, const TagInfo& info, const RenderFrame& frame)
+        {
+            const std::string_view source = frame.source;
+            const SourceLoc loc { frame.file_name, frame.base_line };
+            const auto type_attr
+                = find_attribute(info.open_tag, source, "type");
+            if (type_attr.has_value()) {
+                if (*type_attr == "tags") {
+                    return handle_iter_tags(node, info, frame);
+                }
+                if (*type_attr == "json") {
+                    if (auto res = validate_allowed_attrs(info.open_tag, source,
+                            loc, "wm-iter", ITER_JSON_ATTRS);
+                        !res) {
+                        return res;
+                    }
+                    const RenderFrame* frame_ptr = &frame;
+                    return eval_attrs_then(frame, info.open_tag,
+                        [this, node, info, frame_ptr](
+                            const EvalAttrMap& resolved) {
+                            return finish_iter_json(
+                                node, info, *frame_ptr, resolved);
+                        });
+                }
+                if (*type_attr != "files") {
+                    return std::unexpected(format_error(loc, info.open_tag,
+                        source,
+                        std::format(
+                            "Invalid type '{}' on <wm-iter>.", *type_attr),
+                        "Expected type=\"files\" (default), type=\"tags\", or "
+                        "type=\"json\"."));
+                }
+            }
+
+            if (auto res = validate_allowed_attrs(info.open_tag, source, loc,
+                    "wm-iter", ITER_FILE_ATTRS,
+                    "Allowed attributes for <wm-iter>: type, src, depth, "
+                    "accept, ignore, sort, limit, paginate (use type=\"tags\" "
+                    "for scope/base or type=\"json\" for key).");
+                !res) {
+                return res;
+            }
+            const RenderFrame* frame_ptr = &frame;
+            return eval_attrs_then(frame, info.open_tag,
+                [this, node, info, frame_ptr](const EvalAttrMap& resolved) {
+                    return finish_iter_files(node, info, *frame_ptr, resolved);
+                });
         }
 
         std::expected<std::string, std::string> run()
@@ -1733,13 +2621,30 @@ namespace {
             while (!frames.empty()) {
                 RenderFrame& frame = frames.back();
 
+                if (frame.capture_output && !frame.capture_started) {
+                    frame.capture_started = true;
+                    output_stack.emplace_back();
+                }
+
                 if (frame.nodes.empty()) {
                     flush_verbatim(
                         frame, static_cast<std::uint32_t>(frame.source.size()));
                     if (frame.wrap_quote != '\0') {
-                        output.push_back(frame.wrap_quote);
+                        out().push_back(frame.wrap_quote);
                     }
+
+                    std::string captured;
+                    if (frame.capture_output) {
+                        captured = std::move(output_stack.back());
+                        output_stack.pop_back();
+                    }
+                    auto cb = std::move(frame.on_complete);
                     frames.pop_back();
+                    if (cb) {
+                        if (auto res = cb(std::move(captured)); !res) {
+                            return std::unexpected(std::move(res.error()));
+                        }
+                    }
                     continue;
                 }
 
@@ -1797,31 +2702,31 @@ namespace {
                                 return std::unexpected(std::move(res.error()));
                             }
                             if (scopes[frame.scope_id].active_doc != nullptr) {
-                                output.append(
+                                out().append(
                                     scopes[frame.scope_id].active_doc->html);
                             }
                             break;
                         case TAG_TOC:
                             if (auto res
-                                = emit_toc(output, scopes[frame.scope_id],
+                                = emit_toc(out(), scopes[frame.scope_id],
                                     info.open_tag, frame.source, loc);
                                 !res) {
                                 return std::unexpected(std::move(res.error()));
                             }
                             break;
                         case TAG_META:
-                            if (auto res = emit_meta_lookup(output,
+                            if (auto res = emit_meta_lookup(out(),
                                     scopes[frame.scope_id], info.open_tag,
-                                    frame.source, loc, ctx.escape_mode,
+                                    frame.source, loc, frame.escape_mode,
                                     ctx.warnings);
                                 !res) {
                                 return std::unexpected(std::move(res.error()));
                             }
                             break;
                         case TAG_GETENV:
-                            if (auto res = emit_env_lookup(output,
-                                    info.open_tag, frame.source, loc,
-                                    ctx.escape_mode, ctx.warnings);
+                            if (auto res = emit_env_lookup(out(), info.open_tag,
+                                    frame.source, loc, frame.escape_mode,
+                                    ctx.dotenv, ctx.warnings);
                                 !res) {
                                 return std::unexpected(std::move(res.error()));
                             }
@@ -1849,12 +2754,14 @@ namespace {
                                     frames.push_back(make_frame(it->second.html,
                                         cur_scope.slot_scope,
                                         cur_scope.slot_file,
-                                        it->second.base_line));
+                                        it->second.base_line, '\0',
+                                        frame.escape_mode));
                                 }
                             } else if (!cur_scope.slot_html.empty()) {
                                 frames.push_back(make_frame(cur_scope.slot_html,
                                     cur_scope.slot_scope, cur_scope.slot_file,
-                                    cur_scope.slot_base_line));
+                                    cur_scope.slot_base_line, '\0',
+                                    frame.escape_mode));
                             }
                             break;
                         }
@@ -1870,7 +2777,8 @@ namespace {
                             }
                             break;
                         case TAG_ITER:
-                            if (auto res = handle_iter(info, frame); !res) {
+                            if (auto res = handle_iter(node, info, frame);
+                                !res) {
                                 return std::unexpected(std::move(res.error()));
                             }
                             break;
@@ -1884,15 +2792,31 @@ namespace {
                     const std::string_view raw = node_text(node, frame.source);
                     if (raw.size() >= 2
                         && raw.find(WM_TAG_PREFIX) != std::string_view::npos) {
+                        const std::string_view inner
+                            = raw.substr(1, raw.size() - 2);
+                        if (const auto bad_tag = extract_unclosed_wm_tag(inner);
+                            bad_tag.has_value()) {
+                            return std::unexpected(format_error(loc, node,
+                                frame.source,
+                                std::format(
+                                    "Unclosed <{}> tag inside attribute value "
+                                    "(likely a quote collision).",
+                                    *bad_tag),
+                                std::format(
+                                    "Use single quotes inside double-quoted "
+                                    "attributes (or vice versa), e.g. "
+                                    "attr=\"...<{} ...>...\".",
+                                    *bad_tag)));
+                        }
                         flush_verbatim(frame, start);
                         frame.cursor     = end;
                         const char quote = raw.front();
                         const std::uint32_t bl
                             = frame.base_line + ts_node_start_point(node).row;
-                        output.push_back(quote);
-                        frames.push_back(make_frame(
-                            std::string(raw.substr(1, raw.size() - 2)),
-                            frame.scope_id, frame.file_name, bl, quote));
+                        out().push_back(quote);
+                        frames.push_back(
+                            make_frame(std::string(inner), frame.scope_id,
+                                frame.file_name, bl, quote, frame.escape_mode));
                         continue;
                     }
                 }
@@ -1904,8 +2828,9 @@ namespace {
                         frame.cursor = end;
                         const std::uint32_t bl
                             = frame.base_line + ts_node_start_point(node).row;
-                        frames.push_back(make_frame(std::string(raw),
-                            frame.scope_id, frame.file_name, bl));
+                        frames.push_back(
+                            make_frame(std::string(raw), frame.scope_id,
+                                frame.file_name, bl, '\0', frame.escape_mode));
                         continue;
                     }
                 }
@@ -1916,7 +2841,7 @@ namespace {
                 }
             }
 
-            return output;
+            return std::move(output_stack.front());
         }
     };
 
@@ -1965,14 +2890,15 @@ PaginationSpec inspect_pagination(
 std::expected<std::string, std::string> render_html_template(
     std::string_view html, const RenderContext& ctx)
 {
-    TemplateVm vm { ctx, { }, { }, { } };
-    vm.output.reserve(html.size());
+    TemplateVm vm { ctx, { }, { }, { std::string { } } };
+    vm.output_stack.front().reserve(html.size());
 
     RenderScope root_scope;
     root_scope.current_dir = ctx.current_dir;
     root_scope.active_doc  = ctx.active_doc;
     vm.scopes.push_back(std::move(root_scope));
-    vm.frames.push_back(make_frame(std::string(html), 0, ctx.source_name, 0));
+    vm.frames.push_back(make_frame(std::string(html), 0, ctx.source_name,
+        ctx.base_line, '\0', ctx.escape_mode));
 
     return vm.run();
 }

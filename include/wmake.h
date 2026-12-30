@@ -21,11 +21,13 @@
 namespace wm {
 
 using ComponentMap = std::unordered_map<std::string, std::string>;
+using EnvMap       = std::unordered_map<std::string, std::string>;
 using EnvList      = std::vector<std::pair<std::string, std::string>>;
 
 struct FrontmatterResult {
     std::unordered_map<std::string, std::string> meta;
     std::string_view body;
+    std::uint32_t body_line_offset = 0;
 };
 
 struct HeadingEntry {
@@ -43,6 +45,7 @@ struct TagSummary {
 struct MarkdownDoc {
     std::filesystem::path rel_path;
     std::filesystem::path rel_dir;
+    std::filesystem::path out_rel;
     std::string filename;
     std::string slug;
     std::string url;
@@ -82,6 +85,8 @@ struct RenderContext {
     std::filesystem::path input_dir    = ".";
     PaginationState pagination         = { };
     std::string tag_filter             = "";
+    std::uint32_t base_line            = 0;
+    const EnvMap* dotenv               = nullptr;
 };
 
 struct BuildOptions {
@@ -250,6 +255,62 @@ constexpr bool glob_match_any(
     return false;
 }
 
+constexpr int natural_compare(std::string_view a, std::string_view b) noexcept
+{
+    auto is_digit  = [](char c) noexcept { return c >= '0' && c <= '9'; };
+    std::size_t ia = 0;
+    std::size_t ib = 0;
+
+    while (ia < a.size() && ib < b.size()) {
+        if (is_digit(a[ia]) && is_digit(b[ib])) {
+            const std::size_t start_a = ia;
+            const std::size_t start_b = ib;
+            while (ia < a.size() && is_digit(a[ia])) {
+                ++ia;
+            }
+            while (ib < b.size() && is_digit(b[ib])) {
+                ++ib;
+            }
+
+            std::size_t za = start_a;
+            std::size_t zb = start_b;
+            while (za < ia && a[za] == '0') {
+                ++za;
+            }
+            while (zb < ib && b[zb] == '0') {
+                ++zb;
+            }
+
+            const std::size_t len_a = ia - za;
+            const std::size_t len_b = ib - zb;
+            if (len_a != len_b) {
+                return len_a < len_b ? -1 : 1;
+            }
+            for (std::size_t k = 0; k < len_a; ++k) {
+                if (a[za + k] != b[zb + k]) {
+                    return a[za + k] < b[zb + k] ? -1 : 1;
+                }
+            }
+        } else {
+            const auto ca = static_cast<unsigned char>(a[ia]);
+            const auto cb = static_cast<unsigned char>(b[ib]);
+            if (ca != cb) {
+                return ca < cb ? -1 : 1;
+            }
+            ++ia;
+            ++ib;
+        }
+    }
+
+    if (ia != a.size() || ib != b.size()) {
+        return ia < a.size() ? 1 : -1;
+    }
+    if (a != b) {
+        return a < b ? -1 : 1;
+    }
+    return 0;
+}
+
 [[nodiscard]] std::expected<std::string, std::string> read_file(
     const std::filesystem::path& path);
 
@@ -297,11 +358,18 @@ void print_ok(std::string_view message);
 
 [[nodiscard]] FrontmatterResult parse_frontmatter(std::string_view raw);
 
+[[nodiscard]] EnvMap parse_dotenv(std::string_view raw);
+
+[[nodiscard]] std::expected<void, std::string> validate_route_frontmatter(
+    const std::unordered_map<std::string, std::string>& meta,
+    std::string_view source_label);
+
 [[nodiscard]] std::string render_markdown(std::string_view body);
 
 [[nodiscard]] std::expected<MarkdownDoc, std::string> load_markdown_doc(
     const std::filesystem::path& abs_path,
-    const std::filesystem::path& pages_root);
+    const std::filesystem::path& pages_root,
+    const std::filesystem::path& route_dir = { });
 
 [[nodiscard]] PaginationSpec inspect_pagination(
     std::string_view html, const RenderContext& ctx);
