@@ -91,7 +91,7 @@ TEST_CASE("build_site integrates static, comp, pages, [each], [list], [pre], "
     CHECK(stats->list_pages == 1);
     CHECK(stats->post_pages == 2);
 
-    CHECK(read_all(out / "static/css/main.css") == "body{}");
+    CHECK(read_all(out / "css/main.css") == "body{}");
 
     const std::string home = read_all(out / "index.html");
     const auto pos_deep    = home.find("/blog/sub/deep/");
@@ -111,7 +111,7 @@ TEST_CASE("build_site integrates static, comp, pages, [each], [list], [pre], "
     const std::string pre_txt = read_all(out / "sources.txt");
     CHECK(pre_txt.contains('\n'));
     CHECK(pre_txt.contains("/blog/p1/"));
-    CHECK_FALSE(pre_txt.contains("/static/css/main.css"));
+    CHECK_FALSE(pre_txt.contains("/css/main.css"));
 
     const std::string sitemap = read_all(out / "sitemap.xml");
     CHECK(sitemap.contains("https://example.com/blog/"));
@@ -336,7 +336,7 @@ TEST_CASE(
 
     const auto third = wm::build_site(opts);
     REQUIRE(third.has_value());
-    CHECK(read_all(out / "static/from-pre.txt") == "pre");
+    CHECK(read_all(out / "from-pre.txt") == "pre");
     CHECK(read_all(out / "from-post.txt") == "post");
 
     opts.run_npm      = false;
@@ -369,6 +369,7 @@ TEST_CASE(
 TEST_CASE("init_project scaffolds and builds all embedded templates cleanly")
 {
     CHECK(wm::embedded_skill().starts_with("---\n"));
+    CHECK_FALSE(wm::embedded_skill().contains('\r'));
     CHECK(wm::embedded_skill().contains("name: wmake"));
 
     const TempDir root("wmake_test_init");
@@ -480,7 +481,7 @@ TEST_CASE("serve_site serves pages, overlays errors, and rebuilds on edit")
     CHECK(r1->body.contains("/__wm_reload"));
     CHECK_FALSE(read_all(out / "index.html").contains("/__wm_reload"));
 
-    auto r_css = cli.Get("/static/app.css");
+    auto r_css = cli.Get("/app.css");
     REQUIRE(r_css);
     CHECK(r_css->status == 200);
     CHECK(r_css->body == "body{color:black}");
@@ -1195,4 +1196,91 @@ TEST_CASE("wmake CLI subcommands: skill, init, build -i default -o, --drafts")
     REQUIRE(drafts_res.has_value());
     CHECK(std::filesystem::exists(alt / "index.html"));
     CHECK(std::filesystem::exists(alt / "blog/wip/index.html"));
+}
+
+TEST_CASE("static/ root copy, H1/HTML title fallback, smart typography, "
+          "strip_prefix, and --allow-root")
+{
+    const TempDir root("wmake_test_monorepo_static_docs");
+    const auto docs_dir = root.path / "docs";
+    const auto site     = root.path / "www";
+    const auto out      = root.path / "www/out";
+
+    write_file(root.path / "CHANGELOG.txt", "v0.2.0 notes\n");
+    write_file(docs_dir / "02_Sessions.md",
+        "# Managing Sessions\n\nUse \"smart\" quotes --- and ellipses...\n");
+    write_file(
+        docs_dir / "01_Install.md", "# Installation Guide\n\nPlain body.\n");
+    write_file(docs_dir / "03_Custom.md",
+        "---\ntitle: Explicit Title\nslug: custom-slug\nsmart: false\n---\n"
+        "# Ignored H1\n\nKeep \"straight\" quotes.\n");
+
+    write_file(site / "static/CNAME", "example.test\n");
+    write_file(site / "static/.nojekyll", "");
+    write_file(site / "src/comp/base.html",
+        "<html><head><title><wm-meta key=\"title\" /></title></head>"
+        "<body><wm-comp-body /></body></html>");
+    write_file(site / "src/pages/index.html",
+        "<wm-comp src=\"/base.html\" title=\"Home Page\">"
+        "<pre><wm-fetch src=\"../CHANGELOG.txt\" /></pre>"
+        "</wm-comp>");
+    write_file(site / "src/pages/docs/[each].html",
+        "---\n"
+        "src: ../docs\n"
+        "strip_prefix: true\n"
+        "smart: true\n"
+        "---\n"
+        "<h1><wm-meta key=\"title\" /></h1>"
+        "<wm-if cond=\"exist\" key=\"prev_url\">"
+        "P:<wm-meta key=\"prev_url\" />|<wm-meta key=\"prev_title\" /></wm-if>"
+        "<wm-if cond=\"exist\" key=\"next_url\">"
+        "N:<wm-meta key=\"next_url\" />|<wm-meta key=\"next_title\" /></wm-if>"
+        "<wm-md />");
+    write_file(site / "src/pages/sitemap[post].xml",
+        "<map><wm-iter src=\".\" depth=\"0\">"
+        "[<wm-meta key=\"url\" />=<wm-meta key=\"title\" default=\"\" />]"
+        "</wm-iter></map>");
+
+    wm::BuildOptions opts;
+    opts.input_dir  = site;
+    opts.output_dir = out;
+    opts.run_npm    = false;
+
+    // Without --allow-root, reading ../docs and ../CHANGELOG.txt must fail.
+    CHECK_FALSE(wm::build_site(opts).has_value());
+
+    opts.extra_roots = { ".." };
+    const auto built = wm::build_site(opts);
+    REQUIRE(built.has_value());
+    CHECK(built->warnings.empty());
+
+    CHECK(read_all(out / "CNAME") == "example.test\n");
+    CHECK(std::filesystem::exists(out / ".nojekyll"));
+    CHECK(read_all(out / "index.html").contains("v0.2.0 notes"));
+
+    REQUIRE(std::filesystem::exists(out / "docs/install/index.html"));
+    REQUIRE(std::filesystem::exists(out / "docs/sessions/index.html"));
+    REQUIRE(std::filesystem::exists(out / "docs/custom-slug/index.html"));
+
+    const std::string sessions = read_all(out / "docs/sessions/index.html");
+    CHECK(sessions.contains("<h1>Managing Sessions</h1>"));
+    CHECK(sessions.contains("P:/docs/install/|Installation Guide"));
+    CHECK(sessions.contains("N:/docs/custom-slug/|Explicit Title"));
+    CHECK(sessions.contains("\xE2\x80\x9Csmart\xE2\x80\x9D"));
+    CHECK(sessions.contains("\xE2\x80\x94"));
+    CHECK(sessions.contains("\xE2\x80\xA6"));
+
+    const std::string custom = read_all(out / "docs/custom-slug/index.html");
+    CHECK(custom.contains("<h1>Explicit Title</h1>"));
+    CHECK(custom.contains("&quot;straight&quot;"));
+
+    const std::string sitemap = read_all(out / "sitemap.xml");
+    CHECK(sitemap.contains("[/=Home Page]"));
+    CHECK(sitemap.contains("[/docs/sessions/=Managing Sessions]"));
+
+    // static/ collision with a page route must fail loudly.
+    write_file(site / "static/index.html", "conflict");
+    const auto conflict = wm::build_site(opts);
+    REQUIRE_FALSE(conflict.has_value());
+    CHECK(conflict.error().message.contains("Duplicate output path"));
 }

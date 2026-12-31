@@ -48,6 +48,12 @@ using StringSet = std::unordered_set<std::string, StringHash, std::equal_to<>>;
 using ComponentMap = StringMap<std::string>;
 using EnvMap       = StringMap<std::string>;
 using EnvList      = std::vector<std::pair<std::string, std::string>>;
+using HttpHeaders  = std::vector<std::pair<std::string, std::string>>;
+
+struct MarkdownOptions {
+    bool smart_typography = false;
+    bool strip_prefix     = false;
+};
 
 struct FrontmatterResult {
     StringMap<std::string> meta;
@@ -126,17 +132,20 @@ struct RenderContext {
     const std::vector<MarkdownDoc>& docs;
     const ComponentMap& components;
     std::filesystem::path current_dir;
-    const MarkdownDoc* active_doc      = nullptr;
-    std::vector<std::string>* warnings = nullptr;
-    EscapeMode escape_mode             = ESCAPE_HTML;
-    std::string source_name            = "";
-    std::filesystem::path input_dir    = ".";
-    PaginationState pagination         = { };
-    std::uint32_t base_line            = 0;
-    const EnvMap* dotenv               = nullptr;
-    EmittedCollector* emitted          = nullptr;
-    RenderPhase phase                  = RENDER_MAIN;
-    bool offline                       = false;
+    const MarkdownDoc* active_doc                         = nullptr;
+    std::vector<std::string>* warnings                    = nullptr;
+    EscapeMode escape_mode                                = ESCAPE_HTML;
+    std::string source_name                               = "";
+    std::filesystem::path input_dir                       = ".";
+    PaginationState pagination                            = { };
+    std::uint32_t base_line                               = 0;
+    const EnvMap* dotenv                                  = nullptr;
+    EmittedCollector* emitted                             = nullptr;
+    RenderPhase phase                                     = RENDER_MAIN;
+    bool offline                                          = false;
+    bool allow_exec                                       = true;
+    const EnvList* exec_env                               = nullptr;
+    const std::vector<std::filesystem::path>* extra_roots = nullptr;
 };
 
 struct BuildOptions {
@@ -147,6 +156,8 @@ struct BuildOptions {
     bool include_drafts              = false;
     BuildMode mode                   = BUILD_PROD;
     bool offline                     = false;
+    bool allow_exec                  = true;
+    std::vector<std::filesystem::path> extra_roots;
 };
 
 struct BuildStats {
@@ -383,6 +394,7 @@ constexpr int natural_compare(std::string_view a, std::string_view b) noexcept
 void print_error(std::string_view message);
 void print_warning(std::string_view message);
 void print_ok(std::string_view message);
+void write_stdout_raw(std::string_view data);
 
 [[nodiscard]] std::expected<std::string, std::string> run_command_capture(
     const std::filesystem::path& cwd, const std::vector<std::string>& args,
@@ -393,11 +405,20 @@ void print_ok(std::string_view message);
     const EnvList& env = { });
 
 [[nodiscard]] std::expected<std::string, std::string> fetch_url(
-    std::string_view url);
+    std::string_view url, const HttpHeaders& headers = { });
 
 [[nodiscard]] std::expected<std::string, std::string> fetch_url_cached(
     std::string_view url, const std::filesystem::path& cache_dir,
-    std::size_t max_age_seconds, bool offline);
+    std::size_t max_age_seconds, bool offline,
+    const HttpHeaders& headers = { });
+
+[[nodiscard]] std::expected<std::string, std::string> exec_shell_cached(
+    std::string_view cmd, const std::filesystem::path& cwd, const EnvList& env,
+    const std::filesystem::path& cache_dir, std::size_t max_age_seconds,
+    bool offline);
+
+[[nodiscard]] std::expected<HttpHeaders, std::string> parse_http_headers(
+    std::string_view raw);
 
 [[nodiscard]] std::expected<std::string, std::string> format_date(
     std::string_view input, std::string_view fmt);
@@ -454,7 +475,8 @@ struct ScriptDiagnostic {
 [[nodiscard]] std::expected<MarkdownDoc, std::string> load_markdown_doc(
     const std::filesystem::path& abs_path,
     const std::filesystem::path& pages_root,
-    const std::filesystem::path& route_dir = { });
+    const std::filesystem::path& route_dir = { },
+    MarkdownOptions md_opts                = { });
 
 [[nodiscard]] PaginationSpec inspect_pagination(
     std::string_view html, const RenderContext& ctx);

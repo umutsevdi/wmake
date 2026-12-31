@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 project(
     wmake
-    VERSION 0.2.1
+    VERSION 0.2.0
     LANGUAGES C CXX
 )
 

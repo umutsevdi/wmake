@@ -10,11 +10,12 @@ Source files live in `src/` and static assets live in `static/`:
 
 ```text
 site/
-├── static/            # copied to out/static/
+├── .env               # site variables (SITE_TITLE, SITE_URL, ...)
+├── static/            # copied verbatim to out/
 ├── package.json
 └── src/
     ├── comp/          # reusable HTML layouts and components
-    └── pages/         # pages, markdown collections, and feeds
+    └── pages/         # pages, colocated markdown, and feeds
         ├── index.html
         ├── sitemap[post].xml
         └── blog/

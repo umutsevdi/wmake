@@ -9,6 +9,7 @@
 #include <expected>
 #include <filesystem>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -118,6 +119,7 @@ struct BuildContext {
     std::filesystem::path pages_dir;
     std::filesystem::path canonical_in;
     std::filesystem::path canonical_out;
+    std::vector<std::filesystem::path> canonical_extra_roots;
 
     EnvMap dotenv;
     EnvList hook_env;
@@ -141,8 +143,9 @@ struct BuildContext {
     [[nodiscard]] std::expected<void, std::string> wait_stage(ThreadPool& pool);
     void enqueue_render_write(ThreadPool& pool,
         const std::string& template_source, std::filesystem::path dst,
-        RenderContext ctx, std::string note = { });
-    void render_page_batch(ThreadPool& pool, const std::vector<PageFile>& pages,
+        RenderContext ctx, std::string note = { },
+        MarkdownDoc* title_target = nullptr);
+    void render_page_batch(ThreadPool& pool, std::vector<PageFile>& pages,
         const std::vector<MarkdownDoc>& active_docs,
         RenderPhase phase = RENDER_MAIN);
     [[nodiscard]] std::expected<void, std::string> flush_emitted(
@@ -279,7 +282,8 @@ struct NpmPostStage {
 // Shared by serve/watcher to watch decoupled [each].html `src:` directories
 [[nodiscard]] std::vector<std::filesystem::path> scan_decoupled_each_dirs(
     const std::filesystem::path& input_dir,
-    const std::filesystem::path& canonical_in);
+    const std::filesystem::path& canonical_in,
+    std::span<const std::filesystem::path> extra_roots = { });
 
 [[nodiscard]] MarkdownDoc make_file_artifact(
     const std::filesystem::path& logical_rel,

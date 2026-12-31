@@ -9,6 +9,7 @@
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -269,7 +270,8 @@ MarkdownDoc make_file_artifact(const std::filesystem::path& logical_rel,
 
 std::vector<std::filesystem::path> scan_decoupled_each_dirs(
     const std::filesystem::path& input_dir,
-    const std::filesystem::path& canonical_in)
+    const std::filesystem::path& canonical_in,
+    std::span<const std::filesystem::path> extra_roots)
 {
     std::vector<std::filesystem::path> dirs;
     std::error_code ec;
@@ -298,7 +300,8 @@ std::vector<std::filesystem::path> scan_decoupled_each_dirs(
         if (sit == fm.meta.end() || sit->second.empty()) {
             continue;
         }
-        if (const auto candidate = resolve_safe_path(canonical_in, sit->second);
+        if (const auto candidate
+            = resolve_allowed_path(canonical_in, sit->second, extra_roots);
             candidate.has_value()) {
             dirs.push_back(*candidate);
         }
@@ -350,6 +353,23 @@ std::expected<void, std::string> ValidatePathsStage::run(BuildContext& ctx)
             "'.git' repository.\n  hint: Pass a dedicated output directory "
             "with '-o <dir>'.",
             ctx.options.output_dir.string()));
+    }
+
+    ctx.canonical_extra_roots.clear();
+    for (const std::filesystem::path& raw_root : ctx.options.extra_roots) {
+        std::error_code rec;
+        const auto resolved = raw_root.is_absolute()
+            ? std::filesystem::weakly_canonical(raw_root, rec)
+            : std::filesystem::weakly_canonical(
+                  ctx.canonical_in / raw_root, rec);
+        if (rec || !std::filesystem::exists(resolved, rec)
+            || !std::filesystem::is_directory(resolved, rec)) {
+            return std::unexpected(std::format(
+                "Allowed root directory '{}' (resolved to '{}') does not "
+                "exist.",
+                raw_root.string(), resolved.string()));
+        }
+        ctx.canonical_extra_roots.push_back(resolved);
     }
 
     const auto dotenv_path = ctx.options.input_dir / ".env";
@@ -436,8 +456,7 @@ std::expected<void, std::string> DiscoverStage::run(BuildContext& ctx)
                 return std::unexpected("Failed to resolve static file path: "
                     + entry.path().string());
             }
-            plan.static_jobs.push_back(StaticCopyJob {
-                entry.path(), std::filesystem::path("static") / rel });
+            plan.static_jobs.push_back(StaticCopyJob { entry.path(), rel });
         }
     }
 
@@ -581,7 +600,9 @@ std::expected<void, std::string> DiscoverStage::run(BuildContext& ctx)
         }
     }
     for (const StaticCopyJob& s : plan.static_jobs) {
-        plan.expected_outputs.insert(s.out_rel.generic_string());
+        if (auto res = register_output(s.out_rel); !res) {
+            return res;
+        }
     }
 
     return { };
@@ -606,19 +627,6 @@ std::expected<void, std::string> LoadInputsStage::run(
     enqueue_load_pages(pool, ctx.plan.each_templates, ctx.diag);
     enqueue_load_pages(pool, ctx.plan.list_templates, ctx.diag);
     enqueue_load_pages(pool, ctx.plan.post_pages, ctx.diag);
-
-    ctx.docs.resize(ctx.plan.md_entries.size());
-    for (std::size_t i = 0; i < ctx.plan.md_entries.size(); ++i) {
-        pool.enqueue([i, &ctx] {
-            auto doc = load_markdown_doc(ctx.plan.md_entries[i].abs_path,
-                ctx.pages_dir, ctx.plan.md_entries[i].route_dir);
-            if (!doc) {
-                ctx.diag.record_error(std::move(doc.error()));
-                return;
-            }
-            ctx.docs[i] = std::move(*doc);
-        });
-    }
 
     return ctx.wait_stage(pool);
 }
@@ -662,7 +670,18 @@ std::expected<void, std::string> LoadExternalDocsStage::run(
         page.page_meta.meta.insert_or_assign("slug", page.page_meta.slug);
     }
 
-    std::vector<MdFileEntry> extra;
+    auto is_truthy_fm
+        = [](const StringMap<std::string>& fm, std::string_view key) -> bool {
+        const auto it = fm.find(key);
+        if (it == fm.end()) {
+            return false;
+        }
+        const std::string lower = ascii_lower(it->second);
+        return lower == "true" || lower == "yes" || lower == "1";
+    };
+
+    StringMap<MarkdownOptions> md_opts_by_dir;
+    std::vector<MdFileEntry> all_md = ctx.plan.md_entries;
     for (const PageFile& tmpl : ctx.plan.each_templates) {
         const std::string dir_key = tmpl.rel_dir.generic_string();
         if (const auto it = tmpl.frontmatter.find("pager_sort");
@@ -670,17 +689,23 @@ std::expected<void, std::string> LoadExternalDocsStage::run(
             ctx.pager_sort_by_dir.insert_or_assign(dir_key, it->second);
         }
 
+        MarkdownOptions md_opts;
+        md_opts.smart_typography = is_truthy_fm(tmpl.frontmatter, "smart");
+        md_opts.strip_prefix = is_truthy_fm(tmpl.frontmatter, "strip_prefix");
+        md_opts_by_dir.insert_or_assign(dir_key, md_opts);
+
         const auto src_it = tmpl.frontmatter.find("src");
         if (src_it == tmpl.frontmatter.end() || src_it->second.empty()) {
             continue;
         }
 
-        const auto candidate
-            = resolve_safe_path(ctx.canonical_in, src_it->second);
+        const auto candidate = resolve_allowed_path(
+            ctx.canonical_in, src_it->second, ctx.canonical_extra_roots);
         if (!candidate.has_value()) {
             return std::unexpected(std::format(
                 "src/pages/{}: frontmatter src '{}' escapes the site root "
-                "directory '{}'.",
+                "directory '{}' (pass --allow-root <dir> to allow reading a "
+                "parent/monorepo directory).",
                 tmpl.rel_path.generic_string(), src_it->second,
                 ctx.canonical_in.string()));
         }
@@ -702,27 +727,32 @@ std::expected<void, std::string> LoadExternalDocsStage::run(
                         candidate->string(), ec.message()));
             }
             if (entry.is_regular_file() && entry.path().extension() == ".md") {
-                extra.push_back(
+                all_md.push_back(
                     MdFileEntry { entry.path(), tmpl.rel_dir, tmpl.rel_dir });
             }
         }
     }
 
-    if (extra.empty()) {
+    if (all_md.empty()) {
         return { };
     }
 
-    const std::size_t base_idx = ctx.docs.size();
-    ctx.docs.resize(base_idx + extra.size());
-    for (std::size_t i = 0; i < extra.size(); ++i) {
-        pool.enqueue([i, base_idx, &extra, &ctx] {
-            auto doc = load_markdown_doc(
-                extra[i].abs_path, ctx.pages_dir, extra[i].route_dir);
+    ctx.docs.resize(all_md.size());
+    for (std::size_t i = 0; i < all_md.size(); ++i) {
+        const std::string dir_key = all_md[i].rel_dir.generic_string();
+        MarkdownOptions md_opts;
+        if (const auto it = md_opts_by_dir.find(dir_key);
+            it != md_opts_by_dir.end()) {
+            md_opts = it->second;
+        }
+        pool.enqueue([i, md_opts, &all_md, &ctx] {
+            auto doc = load_markdown_doc(all_md[i].abs_path, ctx.pages_dir,
+                all_md[i].route_dir, md_opts);
             if (!doc) {
                 ctx.diag.record_error(std::move(doc.error()));
                 return;
             }
-            ctx.docs[base_idx + i] = std::move(*doc);
+            ctx.docs[i] = std::move(*doc);
         });
     }
     return ctx.wait_stage(pool);
@@ -764,6 +794,9 @@ std::expected<void, std::string> IndexContentStage::run(BuildContext& ctx)
             .base_line   = page.body_line_offset,
             .dotenv      = &ctx.dotenv,
             .offline     = ctx.options.offline,
+            .allow_exec  = ctx.options.allow_exec,
+            .exec_env    = &ctx.hook_env,
+            .extra_roots = &ctx.canonical_extra_roots,
         };
         const PaginationSpec spec
             = inspect_pagination(page.contents, inspect_ctx);
@@ -852,6 +885,9 @@ std::expected<void, std::string> RenderMainStage::run(
             .emitted     = &ctx.emitted,
             .phase       = RENDER_MAIN,
             .offline     = ctx.options.offline,
+            .allow_exec  = ctx.options.allow_exec,
+            .exec_env    = &ctx.hook_env,
+            .extra_roots = &ctx.canonical_extra_roots,
         };
         ctx.enqueue_render_write(pool, tmpl.contents,
             ctx.options.output_dir / doc.out_rel, rctx,
@@ -872,6 +908,9 @@ std::expected<void, std::string> RenderMainStage::run(
             .emitted     = &ctx.emitted,
             .phase       = RENDER_MAIN,
             .offline     = ctx.options.offline,
+            .allow_exec  = ctx.options.allow_exec,
+            .exec_env    = &ctx.hook_env,
+            .extra_roots = &ctx.canonical_extra_roots,
         };
         ctx.enqueue_render_write(pool, job.tmpl->contents,
             ctx.options.output_dir / job.out_rel, rctx);

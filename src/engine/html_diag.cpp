@@ -710,24 +710,28 @@ std::string unmask_escaped_wm_attr_quotes(std::string_view src)
 std::expected<std::string, std::string> load_resource_text(
     std::string_view resolved_src, const std::filesystem::path& input_dir,
     const SourceLoc& loc, TSNode open_tag, std::string_view source,
-    std::string_view tag_name, std::size_t cached_seconds, bool offline)
+    std::string_view tag_name, std::size_t cached_seconds, bool offline,
+    const HttpHeaders& headers,
+    std::span<const std::filesystem::path> extra_roots)
 {
     if (resolved_src.starts_with("http://")
         || resolved_src.starts_with("https://")) {
-        return fetch_url_cached(
-            resolved_src, input_dir / ".wmake-cache", cached_seconds, offline);
+        return fetch_url_cached(resolved_src, input_dir / ".wmake-cache",
+            cached_seconds, offline, headers);
     }
 
     std::error_code ec;
-    const auto base_dir = std::filesystem::weakly_canonical(input_dir, ec);
-    const auto candidate
-        = ec ? std::nullopt : resolve_safe_path(base_dir, resolved_src);
+    const auto base_dir  = std::filesystem::weakly_canonical(input_dir, ec);
+    const auto candidate = ec
+        ? std::nullopt
+        : resolve_allowed_path(base_dir, resolved_src, extra_roots);
     if (!candidate.has_value()) {
         return std::unexpected(format_error(loc, open_tag, source,
             std::format("<{}> path '{}' escapes the site root directory '{}'.",
                 tag_name, resolved_src, base_dir.string()),
-            "Use a relative path inside the project root, e.g. "
-            "src=\"data/items.json\"."));
+            "Use a relative path inside the project root, or pass "
+            "--allow-root <dir> to allow reading a parent/monorepo "
+            "directory."));
     }
     auto content = read_file(*candidate);
     if (!content) {
@@ -736,6 +740,74 @@ std::expected<std::string, std::string> load_resource_text(
                 content.error(), candidate->string(), base_dir.string()));
     }
     return content;
+}
+
+std::optional<std::string> extract_html_title(std::string_view html)
+{
+    auto tree = parse_html_tree(html);
+    if (!tree) {
+        return std::nullopt;
+    }
+
+    std::vector<TSNode> stack;
+    stack.push_back(ts_tree_root_node(tree.get()));
+    while (!stack.empty()) {
+        const TSNode cur = stack.back();
+        stack.pop_back();
+        if (std::string_view(ts_node_type(cur)) == "element") {
+            const TagInfo info = inspect_element(cur, html);
+            if (ascii_iequals(info.name, "title")
+                && info.close_tag.has_value()) {
+                const std::uint32_t s = ts_node_end_byte(info.open_tag);
+                const std::uint32_t e = ts_node_start_byte(*info.close_tag);
+                if (e > s) {
+                    const std::string_view raw
+                        = trim_ws(std::string_view(html.data() + s, e - s));
+                    if (!raw.empty()) {
+                        std::string out;
+                        out.reserve(raw.size());
+                        for (std::size_t i = 0; i < raw.size(); ++i) {
+                            if (raw[i] == '&') {
+                                const std::string_view tail = raw.substr(i);
+                                if (tail.starts_with("&amp;")) {
+                                    out.push_back('&');
+                                    i += 4;
+                                    continue;
+                                }
+                                if (tail.starts_with("&lt;")) {
+                                    out.push_back('<');
+                                    i += 3;
+                                    continue;
+                                }
+                                if (tail.starts_with("&gt;")) {
+                                    out.push_back('>');
+                                    i += 3;
+                                    continue;
+                                }
+                                if (tail.starts_with("&quot;")) {
+                                    out.push_back('"');
+                                    i += 5;
+                                    continue;
+                                }
+                                if (tail.starts_with("&#39;")) {
+                                    out.push_back('\'');
+                                    i += 4;
+                                    continue;
+                                }
+                            }
+                            out.push_back(raw[i]);
+                        }
+                        return out;
+                    }
+                }
+            }
+        }
+        const std::uint32_t count = ts_node_child_count(cur);
+        for (std::uint32_t i = count; i > 0; --i) {
+            stack.push_back(ts_node_child(cur, i - 1));
+        }
+    }
+    return std::nullopt;
 }
 
 } // namespace wm

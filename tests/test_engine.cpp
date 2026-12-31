@@ -999,3 +999,198 @@ TEST_CASE("fetch_url_cached handles TTL expiry, offline stale hits, and "
     srv.stop();
     srv_thread.join();
 }
+
+TEST_CASE("wm-exec, HTTP headers on fetch/json, and wm-iter require")
+{
+    const TempDir root("wmake_test_exec_headers_require");
+    const auto site = root.path / "site";
+    std::filesystem::create_directories(site);
+
+    httplib::Server srv;
+    srv.Get("/headers.txt",
+        [](const httplib::Request& req, httplib::Response& res) {
+            res.set_content(req.get_header_value("Accept") + "|"
+                    + req.get_header_value("Authorization"),
+                "text/plain");
+        });
+    srv.Get("/releases.json",
+        [](const httplib::Request& req, httplib::Response& res) {
+            if (req.get_header_value("X-Api-Key") != "secret-key") {
+                res.status = 403;
+                return;
+            }
+            res.set_content(R"({"assets":[{"name":"linux"},{"name":"macos"}]})",
+                "application/json");
+        });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    REQUIRE(port > 0);
+    std::jthread srv_thread([&] { srv.listen_after_bind(); });
+    struct ServerGuard {
+        httplib::Server& s;
+        ~ServerGuard() { s.stop(); }
+    } srv_guard { srv };
+
+    const std::vector<wm::MarkdownDoc> docs {
+        make_doc("blog/a.md", { { "title", "A" }, { "tags", "cpp, rust" } }),
+        make_doc("blog/b.md", { { "title", "B" }, { "tags", "cpp" } }),
+    };
+    const wm::ComponentMap comps;
+    const wm::EnvMap dotenv { { "API_KEY", "secret-key" } };
+
+    SUBCASE("custom HTTP headers on wm-fetch and wm-iter type=json")
+    {
+        wm::RenderContext ctx { docs, comps, ".", nullptr, nullptr,
+            wm::ESCAPE_NONE, "src/pages/index.html", site };
+        ctx.dotenv = &dotenv;
+
+        const std::string h_url
+            = "http://127.0.0.1:" + std::to_string(port) + "/headers.txt";
+        const auto fetched = wm::render_html_template("<wm-fetch src=\"" + h_url
+                + "\" headers=\"Accept: text/plain; Authorization: Bearer "
+                  "<wm-getenv key='API_KEY' />\" />",
+            ctx);
+        REQUIRE(fetched.has_value());
+        CHECK(*fetched == "text/plain|Bearer secret-key");
+
+        const std::string j_url
+            = "http://127.0.0.1:" + std::to_string(port) + "/releases.json";
+        const auto j_ok
+            = wm::render_html_template("<wm-iter type=\"json\" src=\"" + j_url
+                    + "\" key=\"assets\" require=\"2\" "
+                      "headers=\"X-Api-Key: <wm-getenv key='API_KEY' />\">"
+                      "<wm-meta key=\"name\" />,</wm-iter>",
+                ctx);
+        REQUIRE(j_ok.has_value());
+        CHECK(*j_ok == "linux,macos,");
+
+        const auto bad_hdr = wm::render_html_template(
+            "<wm-fetch src=\"" + h_url + "\" headers=\"InvalidHeader\" />",
+            ctx);
+        REQUIRE_FALSE(bad_hdr.has_value());
+    }
+
+    SUBCASE("wm-iter require fails loudly across files, split, group, and json")
+    {
+        const wm::RenderContext ctx { docs, comps, "blog", &docs[0], nullptr,
+            wm::ESCAPE_HTML, "src/pages/blog/index.html", site };
+
+        CHECK(wm::render_html_template(
+            "<wm-iter require=\"2\"><wm-meta key=\"title\" /></wm-iter>", ctx)
+                .has_value());
+        CHECK_FALSE(wm::render_html_template(
+            "<wm-iter require=\"3\"><wm-meta key=\"title\" /></wm-iter>", ctx)
+                .has_value());
+
+        CHECK(wm::render_html_template("<wm-iter group=\"tags\" require=\"2\">"
+                                       "<wm-meta key=\"value\" /></wm-iter>",
+            ctx)
+                .has_value());
+        CHECK_FALSE(
+            wm::render_html_template("<wm-iter group=\"tags\" require=\"3\">"
+                                     "<wm-meta key=\"value\" /></wm-iter>",
+                ctx)
+                .has_value());
+
+        CHECK(wm::render_html_template(
+            "<wm-iter type=\"split\" key=\"tags\" require=\"2\">"
+            "<wm-meta key=\"value\" /></wm-iter>",
+            ctx)
+                .has_value());
+        CHECK_FALSE(wm::render_html_template(
+            "<wm-iter type=\"split\" key=\"tags\" require=\"3\">"
+            "<wm-meta key=\"value\" /></wm-iter>",
+            ctx)
+                .has_value());
+
+        write_file(site / "data/items.json", R"({"items":[{"k":1}]})");
+        CHECK_FALSE(wm::render_html_template(
+            "<wm-iter type=\"json\" src=\"data/items.json\" key=\"items\" "
+            "require=\"2\"><wm-meta key=\"k\" /></wm-iter>",
+            ctx)
+                .has_value());
+        CHECK_FALSE(wm::render_html_template(
+            "<wm-iter type=\"json\" src=\"data/items.json\" key=\"missing\" "
+            "require=\"1\"><wm-meta key=\"k\" /></wm-iter>",
+            ctx)
+                .has_value());
+    }
+
+    SUBCASE("wm-exec captures stdout cleanly, trims, caches, and respects "
+            "--no-exec")
+    {
+        wm::RenderContext ctx { docs, comps, "blog", &docs[0], nullptr,
+            wm::ESCAPE_HTML, "src/pages/blog/[each].html", site };
+        ctx.dotenv = &dotenv;
+
+#ifdef _WIN32
+        const std::string ok_cmd  = "echo hello-exec";
+        const std::string err_cmd = "echo boom 1>&2 && exit 1";
+        const std::string sep_cmd = "echo out-only& echo err-noise 1>&2";
+        const std::string env_cmd = "echo %WMAKE_SLUG%-%API_KEY%";
+        const std::string esc_cmd = "echo ^<tag^>";
+#else
+        const std::string ok_cmd  = "echo hello-exec";
+        const std::string err_cmd = "echo boom >&2; exit 1";
+        const std::string sep_cmd
+            = "printf 'out-only\\n'; printf 'err-noise\\n' >&2";
+        const std::string env_cmd
+            = "printf \"%s-%s\" \"$WMAKE_SLUG\" \"$API_KEY\"";
+        const std::string esc_cmd = "printf '<tag>'";
+#endif
+
+        const auto trimmed
+            = wm::render_html_template("<span data-v=\"<wm-exec cmd='" + ok_cmd
+                    + "' />\">"
+                      "<wm-exec cmd=\""
+                    + sep_cmd + "\" /></span>",
+                ctx);
+        REQUIRE(trimmed.has_value());
+        CHECK(*trimmed == "<span data-v=\"hello-exec\">out-only</span>");
+
+        const auto untrimmed = wm::render_html_template(
+            "<wm-exec cmd=\"" + ok_cmd + "\" trim=\"false\" />", ctx);
+        REQUIRE(untrimmed.has_value());
+        CHECK(untrimmed->ends_with('\n'));
+
+        const auto with_env = wm::render_html_template(
+            "<wm-exec cmd='" + env_cmd + "' />", ctx);
+        REQUIRE(with_env.has_value());
+        CHECK(*with_env == "a-secret-key");
+
+        const auto escaped = wm::render_html_template(
+            "<wm-exec cmd=\"" + esc_cmd + "\" escape=\"true\" />", ctx);
+        REQUIRE(escaped.has_value());
+        CHECK(*escaped == "&lt;tag&gt;");
+
+        const auto fallback = wm::render_html_template(
+            "<wm-exec cmd=\"" + err_cmd + "\" default=\"safe\" />", ctx);
+        REQUIRE(fallback.has_value());
+        CHECK(*fallback == "safe");
+
+        const auto failed = wm::render_html_template(
+            "<wm-exec cmd=\"" + err_cmd + "\" />", ctx);
+        REQUIRE_FALSE(failed.has_value());
+        CHECK(failed.error().contains("boom"));
+
+        const auto cached1 = wm::render_html_template(
+            "<wm-exec cmd=\"" + ok_cmd + "\" cached=\"3600\" />", ctx);
+        REQUIRE(cached1.has_value());
+        CHECK(*cached1 == "hello-exec");
+
+        ctx.offline        = true;
+        const auto cached2 = wm::render_html_template(
+            "<wm-exec cmd=\"" + ok_cmd + "\" cached=\"3600\" />", ctx);
+        REQUIRE(cached2.has_value());
+        CHECK(*cached2 == "hello-exec");
+        ctx.offline = false;
+
+        ctx.allow_exec    = false;
+        const auto denied = wm::render_html_template(
+            "<wm-exec cmd=\"" + ok_cmd + "\" />", ctx);
+        REQUIRE_FALSE(denied.has_value());
+        CHECK(denied.error().contains("--no-exec"));
+    }
+
+    srv.stop();
+    srv_thread.join();
+}

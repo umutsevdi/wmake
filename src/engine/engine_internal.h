@@ -36,6 +36,7 @@ enum TagKind : std::uint8_t {
     TAG_IF,
     TAG_ELSE,
     TAG_EMIT,
+    TAG_EXEC,
 };
 
 enum IfType : std::uint8_t {
@@ -84,7 +85,7 @@ constexpr Enum lookup_enum(
     return fallback;
 }
 
-inline constexpr std::array<std::pair<std::string_view, TagKind>, 12> TAG_TABLE
+inline constexpr std::array<std::pair<std::string_view, TagKind>, 13> TAG_TABLE
     = { {
         { "wm-md", TAG_MD },
         { "wm-toc", TAG_TOC },
@@ -98,10 +99,11 @@ inline constexpr std::array<std::pair<std::string_view, TagKind>, 12> TAG_TABLE
         { "wm-getenv", TAG_GETENV },
         { "wm-fetch", TAG_FETCH },
         { "wm-emit", TAG_EMIT },
+        { "wm-exec", TAG_EXEC },
     } };
 
-inline constexpr std::array<std::string_view, 12> ALL_WM_TAGS = [] {
-    std::array<std::string_view, 12> names { };
+inline constexpr std::array<std::string_view, 13> ALL_WM_TAGS = [] {
+    std::array<std::string_view, 13> names { };
     for (std::size_t i = 0; i < TAG_TABLE.size(); ++i) {
         names[i] = TAG_TABLE[i].first;
     }
@@ -148,18 +150,20 @@ inline constexpr std::array<std::string_view, 3> GETENV_ATTRS
 inline constexpr std::array<std::string_view, 1> SLOT_ATTRS = { "name" };
 inline constexpr std::array<std::string_view, 4> IF_ATTRS
     = { "cond", "type", "key", "value" };
-inline constexpr std::array<std::string_view, 5> FETCH_ATTRS
-    = { "src", "default", "escape", "strip", "cached" };
+inline constexpr std::array<std::string_view, 6> FETCH_ATTRS
+    = { "src", "default", "escape", "strip", "cached", "headers" };
+inline constexpr std::array<std::string_view, 6> EXEC_ATTRS
+    = { "cmd", "default", "escape", "strip", "trim", "cached" };
 inline constexpr std::array<std::string_view, 2> EMIT_ATTRS
     = { "slug", "path" };
-inline constexpr std::array<std::string_view, 14> ITER_FILE_ATTRS
+inline constexpr std::array<std::string_view, 15> ITER_FILE_ATTRS
     = { "type", "src", "depth", "accept", "ignore", "where", "cond", "value",
-          "group", "sep", "sort", "missing", "limit", "paginate" };
-inline constexpr std::array<std::string_view, 5> ITER_SPLIT_ATTRS
-    = { "type", "key", "sep", "sort", "limit" };
-inline constexpr std::array<std::string_view, 11> ITER_JSON_ATTRS
+          "group", "sep", "sort", "missing", "limit", "paginate", "require" };
+inline constexpr std::array<std::string_view, 6> ITER_SPLIT_ATTRS
+    = { "type", "key", "sep", "sort", "limit", "require" };
+inline constexpr std::array<std::string_view, 13> ITER_JSON_ATTRS
     = { "type", "src", "key", "where", "cond", "value", "sep", "sort",
-          "missing", "limit", "cached" };
+          "missing", "limit", "cached", "headers", "require" };
 inline constexpr std::array<std::string_view, 6> ITER_GROUP_SORTS
     = { "value", "-value", "slug", "-slug", "item_count", "-item_count" };
 inline constexpr std::array<std::string_view, 4> ITER_SPLIT_SORTS
@@ -360,7 +364,10 @@ struct EvalAttrs {
     std::string_view resolved_src, const std::filesystem::path& input_dir,
     const SourceLoc& loc, TSNode open_tag, std::string_view source,
     std::string_view tag_name, std::size_t cached_seconds = 0,
-    bool offline = false);
+    bool offline = false, const HttpHeaders& headers = { },
+    std::span<const std::filesystem::path> extra_roots = { });
+[[nodiscard]] std::optional<std::string> extract_html_title(
+    std::string_view html);
 [[nodiscard]] std::string mask_escaped_wm_attr_quotes(std::string src);
 [[nodiscard]] std::string unmask_escaped_wm_attr_quotes(std::string_view src);
 
@@ -450,6 +457,11 @@ private:
     [[nodiscard]] std::expected<void, std::string> handle_fetch(
         const TagInfo& info, std::size_t frame_idx);
     [[nodiscard]] std::expected<void, std::string> finish_fetch(
+        const TagInfo& info, std::size_t frame_idx, const EvalAttrs& resolved);
+
+    [[nodiscard]] std::expected<void, std::string> handle_exec(
+        const TagInfo& info, std::size_t frame_idx);
+    [[nodiscard]] std::expected<void, std::string> finish_exec(
         const TagInfo& info, std::size_t frame_idx, const EvalAttrs& resolved);
 
     [[nodiscard]] std::expected<void, std::string> handle_iter(

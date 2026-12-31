@@ -3,16 +3,19 @@
 #include <httplib.h>
 
 #ifdef _WIN32
+#include <fcntl.h>
 #include <io.h>
 #include <windows.h>
 
-#include <cstdio>
+#include <algorithm>
 #include <cwchar>
 #include <mutex>
+#include <thread>
 #else
 #ifdef __APPLE__
 #include <crt_externs.h>
 #endif
+#include <poll.h> // NOLINT(misc-include-cleaner) -- POSIX poll(2)
 #include <sys/wait.h>
 #include <unistd.h>
 #include <cerrno>
@@ -22,11 +25,13 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <expected>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <ios>
 #include <memory>
 #include <mutex>
@@ -231,6 +236,22 @@ void print_ok(std::string_view message)
     }
 }
 
+void write_stdout_raw(std::string_view data)
+{
+#ifdef _WIN32
+    if (stream_is_tty(false)) {
+        std::print("{}", data);
+        return;
+    }
+    (void)std::fflush(stdout);
+    (void)_setmode(_fileno(stdout), _O_BINARY);
+#endif
+    if (!data.empty()) {
+        (void)std::fwrite(data.data(), 1, data.size(), stdout);
+    }
+    (void)std::fflush(stdout);
+}
+
 #ifdef _WIN32
 
 namespace {
@@ -310,6 +331,21 @@ namespace {
             entries.push_back(utf8_to_wide(k + "=" + v));
         }
 
+        auto env_name = [](std::wstring_view entry) -> std::wstring_view {
+            const std::size_t eq
+                = entry.find(L'=', entry.starts_with(L'=') ? 1 : 0);
+            return eq == std::wstring_view::npos ? entry : entry.substr(0, eq);
+        };
+        std::ranges::sort(
+            entries, [&](const std::wstring& a, const std::wstring& b) {
+                const auto na = env_name(a);
+                const auto nb = env_name(b);
+                return CompareStringOrdinal(na.data(),
+                           static_cast<int>(na.size()), nb.data(),
+                           static_cast<int>(nb.size()), TRUE)
+                    == CSTR_LESS_THAN;
+            });
+
         std::wstring block;
         for (const std::wstring& e : entries) {
             block.append(e);
@@ -345,7 +381,7 @@ std::expected<std::string, std::string> run_command_capture(
 
     std::wstring env_block;
     void* env_ptr = nullptr;
-    DWORD flags   = 0;
+    DWORD flags   = CREATE_NO_WINDOW;
     if (!env.empty()) {
         env_block = build_win_env_block(env);
         env_ptr   = env_block.data();
@@ -372,8 +408,9 @@ std::expected<std::string, std::string> run_command_capture(
     PROCESS_INFORMATION pi { };
 
     const std::wstring cwd_w = cwd.wstring();
-    const BOOL ok = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr,
-        TRUE, flags, env_ptr, cwd_w.c_str(), &si, &pi);
+    const BOOL ok
+        = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE, flags,
+            env_ptr, cwd_w.empty() ? nullptr : cwd_w.c_str(), &si, &pi);
     CloseHandle(write_pipe);
     if (ok == 0) {
         CloseHandle(read_pipe);
@@ -574,7 +611,8 @@ std::expected<void, std::string> run_command(const std::filesystem::path& cwd,
     return { };
 }
 
-std::expected<std::string, std::string> fetch_url(std::string_view url)
+std::expected<std::string, std::string> fetch_url(
+    std::string_view url, const HttpHeaders& headers)
 {
     if (url.starts_with("http://")) {
         const std::string_view rest = url.substr(7);
@@ -592,7 +630,12 @@ std::expected<std::string, std::string> fetch_url(std::string_view url)
         cli.set_connection_timeout(5, 0);
         cli.set_read_timeout(10, 0);
 
-        auto res = cli.Get(path);
+        httplib::Headers req_headers;
+        for (const auto& [k, v] : headers) {
+            req_headers.emplace(k, v);
+        }
+
+        auto res = cli.Get(path, req_headers);
         if (!res) {
             return std::unexpected(
                 "HTTP request failed for " + std::string(url));
@@ -605,8 +648,13 @@ std::expected<std::string, std::string> fetch_url(std::string_view url)
     }
 
     if (url.starts_with("https://")) {
-        return run_command_capture(
-            ".", { "curl", "-fsSL", "--max-time", "10", std::string(url) });
+        std::vector<std::string> args = { "curl", "-fsSL", "--max-time", "10" };
+        for (const auto& [k, v] : headers) {
+            args.emplace_back("-H");
+            args.push_back(k + ": " + v);
+        }
+        args.emplace_back(url);
+        return run_command_capture(".", args);
     }
 
     return std::unexpected("Unsupported URL scheme: " + std::string(url));
@@ -614,11 +662,11 @@ std::expected<std::string, std::string> fetch_url(std::string_view url)
 
 namespace {
 
-    std::string hash_cache_key(std::string_view url)
+    std::string hash_cache_key(std::string_view seed)
     {
         std::uint64_t h1 = 14695981039346656037ULL;
         std::uint64_t h2 = 1099511628211ULL ^ 0x9e3779b97f4a7c15ULL;
-        for (const unsigned char ch : url) {
+        for (const unsigned char ch : seed) {
             h1 ^= ch;
             h1 *= 1099511628211ULL;
             h2 ^= static_cast<std::uint64_t>(ch) + 0x9e3779b97f4a7c15ULL
@@ -639,67 +687,374 @@ namespace {
         return ptr;
     }
 
+    std::expected<std::string, std::string> run_cached(std::string_view label,
+        std::string_view key_seed, const std::filesystem::path& cache_dir,
+        std::size_t max_age_seconds, bool offline,
+        const std::function<std::expected<std::string, std::string>()>& produce)
+    {
+        if (!offline && max_age_seconds == 0) {
+            return produce();
+        }
+
+        const std::string key             = hash_cache_key(key_seed);
+        const std::filesystem::path entry = cache_dir / (key + ".cache");
+        const auto entry_mtx              = cache_mutex_for(entry.string());
+        std::scoped_lock lock(*entry_mtx);
+
+        std::error_code ec;
+        const bool has_file = std::filesystem::exists(entry, ec)
+            && std::filesystem::is_regular_file(entry, ec);
+
+        if (offline) {
+            if (has_file) {
+                return read_file(entry);
+            }
+            return std::unexpected(
+                std::format("Offline mode: no cached response for '{}' in "
+                            "'{}'.",
+                    label, cache_dir.string()));
+        }
+
+        if (has_file) {
+            const auto mtime = std::filesystem::last_write_time(entry, ec);
+            if (!ec) {
+                const auto now = std::filesystem::file_time_type::clock::now();
+                const auto age = now >= mtime
+                    ? std::chrono::duration_cast<std::chrono::seconds>(
+                          now - mtime)
+                    : std::chrono::seconds { 0 };
+                if (age.count() < static_cast<std::int64_t>(max_age_seconds)) {
+                    auto cached = read_file(entry);
+                    if (cached.has_value()) {
+                        return cached;
+                    }
+                }
+            }
+        }
+
+        auto produced = produce();
+        if (!produced) {
+            return produced;
+        }
+
+        const auto tmp = cache_dir / (key + ".tmp");
+        if (write_file(tmp, *produced).has_value()) {
+            std::filesystem::rename(tmp, entry, ec);
+            if (ec) {
+                ec.clear();
+                if (!write_file(entry, *produced).has_value()) {
+                    ec.clear();
+                }
+                std::filesystem::remove(tmp, ec);
+            }
+        }
+        return produced;
+    }
+
+    std::expected<std::string, std::string> run_shell_stdout(
+        const std::filesystem::path& cwd, std::string_view cmd,
+        const EnvList& env)
+    {
+        if (cmd.empty()) {
+            return std::unexpected("Cannot run empty command");
+        }
+
+#ifdef _WIN32
+        std::wstring cmdline = L"cmd.exe /C " + utf8_to_wide(cmd);
+
+        std::wstring env_block;
+        void* env_ptr = nullptr;
+        DWORD flags   = CREATE_NO_WINDOW;
+        if (!env.empty()) {
+            env_block = build_win_env_block(env);
+            env_ptr   = env_block.data();
+            flags |= CREATE_UNICODE_ENVIRONMENT;
+        }
+
+        SECURITY_ATTRIBUTES sa { };
+        sa.nLength        = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+
+        HANDLE out_r = nullptr;
+        HANDLE out_w = nullptr;
+        HANDLE err_r = nullptr;
+        HANDLE err_w = nullptr;
+        if (CreatePipe(&out_r, &out_w, &sa, 0) == 0) {
+            return std::unexpected("Failed to create stdout pipe");
+        }
+        if (CreatePipe(&err_r, &err_w, &sa, 0) == 0) {
+            CloseHandle(out_r);
+            CloseHandle(out_w);
+            return std::unexpected("Failed to create stderr pipe");
+        }
+        SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+        SetHandleInformation(err_r, HANDLE_FLAG_INHERIT, 0);
+
+        STARTUPINFOW si { };
+        si.cb         = sizeof(si);
+        si.dwFlags    = STARTF_USESTDHANDLES;
+        si.hStdInput  = GetStdHandle(STD_INPUT_HANDLE);
+        si.hStdOutput = out_w;
+        si.hStdError  = err_w;
+        PROCESS_INFORMATION pi { };
+
+        const std::wstring cwd_w = cwd.wstring();
+        const BOOL ok = CreateProcessW(nullptr, cmdline.data(), nullptr,
+            nullptr, TRUE, flags, env_ptr,
+            cwd_w.empty() ? nullptr : cwd_w.c_str(), &si, &pi);
+        CloseHandle(out_w);
+        CloseHandle(err_w);
+        if (ok == 0) {
+            CloseHandle(out_r);
+            CloseHandle(err_r);
+            return std::unexpected("Failed to start shell command");
+        }
+
+        std::string stdout_buf;
+        std::string stderr_buf;
+        {
+            std::jthread err_reader([&] {
+                std::array<char, 4096> buf { };
+                DWORD n = 0;
+                while (ReadFile(err_r, buf.data(),
+                           static_cast<DWORD>(buf.size()), &n, nullptr)
+                        != 0
+                    && n > 0) {
+                    stderr_buf.append(buf.data(), n);
+                }
+            });
+            std::array<char, 4096> buf { };
+            DWORD n = 0;
+            while (ReadFile(out_r, buf.data(), static_cast<DWORD>(buf.size()),
+                       &n, nullptr)
+                    != 0
+                && n > 0) {
+                stdout_buf.append(buf.data(), n);
+            }
+        }
+        CloseHandle(out_r);
+        CloseHandle(err_r);
+
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        DWORD exit_code = 1;
+        GetExitCodeProcess(pi.hProcess, &exit_code);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+
+        if (exit_code != 0) {
+            std::string detail = !stderr_buf.empty() ? stderr_buf : stdout_buf;
+            while (!detail.empty()
+                && (detail.back() == '\n' || detail.back() == '\r')) {
+                detail.pop_back();
+            }
+            if (!detail.empty()) {
+                return std::unexpected(std::format(
+                    "Command failed (exit code {}):\n{}", exit_code, detail));
+            }
+            return std::unexpected(
+                std::format("Command failed (exit code {})", exit_code));
+        }
+        return stdout_buf;
+#else
+        std::error_code ec;
+        const std::filesystem::path abs_cwd = cwd.empty()
+            ? std::filesystem::current_path(ec)
+            : std::filesystem::absolute(cwd, ec);
+        const std::string cwd_str = ec ? std::string(".") : abs_cwd.string();
+
+        std::string cmd_str(cmd);
+        std::array<char*, 4> argv {
+            const_cast<char*>("sh"),
+            const_cast<char*>("-c"),
+            cmd_str.data(),
+            nullptr,
+        };
+
+        std::vector<std::string> env_strings;
+        std::vector<char*> envp;
+        if (!env.empty()) {
+            if (char** cur = current_environ(); cur != nullptr) {
+                for (char** p = cur; *p != nullptr; ++p) {
+                    const std::string_view entry(*p);
+                    const std::size_t eq         = entry.find('=');
+                    const std::string_view ename = eq == std::string_view::npos
+                        ? entry
+                        : entry.substr(0, eq);
+                    bool replaced                = false;
+                    for (const auto& [k, v] : env) {
+                        if (k == ename) {
+                            replaced = true;
+                            break;
+                        }
+                    }
+                    if (!replaced) {
+                        env_strings.emplace_back(entry);
+                    }
+                }
+            }
+            for (const auto& [k, v] : env) {
+                env_strings.push_back(k + "=" + v);
+            }
+            envp.reserve(env_strings.size() + 1);
+            for (std::string& entry : env_strings) {
+                envp.push_back(entry.data());
+            }
+            envp.push_back(nullptr);
+        }
+
+        std::array<int, 2> out_fds { -1, -1 };
+        std::array<int, 2> err_fds { -1, -1 };
+        if (pipe(out_fds.data()) != 0) {
+            return std::unexpected("Failed to create stdout pipe");
+        }
+        if (pipe(err_fds.data()) != 0) {
+            close(out_fds[0]);
+            close(out_fds[1]);
+            return std::unexpected("Failed to create stderr pipe");
+        }
+
+        const auto pid = fork();
+        if (pid < 0) {
+            close(out_fds[0]);
+            close(out_fds[1]);
+            close(err_fds[0]);
+            close(err_fds[1]);
+            return std::unexpected("Failed to fork shell process");
+        }
+
+        if (pid == 0) {
+            close(out_fds[0]);
+            close(err_fds[0]);
+            dup2(out_fds[1], STDOUT_FILENO);
+            dup2(err_fds[1], STDERR_FILENO);
+            close(out_fds[1]);
+            close(err_fds[1]);
+
+            if (chdir(cwd_str.c_str()) != 0) {
+                constexpr std::string_view MSG
+                    = "Failed to change working directory\n";
+                const auto w = write(STDERR_FILENO, MSG.data(), MSG.size());
+                (void)w;
+                _exit(127);
+            }
+            if (!envp.empty()) {
+                current_environ() = envp.data();
+            }
+            execvp("sh", argv.data());
+            constexpr std::string_view MSG = "Failed to execute sh\n";
+            const auto w = write(STDERR_FILENO, MSG.data(), MSG.size());
+            (void)w;
+            _exit(127);
+        }
+
+        close(out_fds[1]);
+        close(err_fds[1]);
+
+        std::string stdout_buf;
+        std::string stderr_buf;
+        // NOLINTBEGIN(misc-include-cleaner) -- POSIX poll(2) in <poll.h>
+        std::array<pollfd, 2> pfds {
+            pollfd { out_fds[0], POLLIN, 0 },
+            pollfd { err_fds[0], POLLIN, 0 },
+        };
+        int open_count = 2;
+        std::array<char, 4096> buf { };
+
+        while (open_count > 0) {
+            const int rc = poll(pfds.data(), pfds.size(), -1);
+            if (rc < 0) {
+                if (errno == EINTR) {
+                    continue;
+                }
+                break;
+            }
+            for (std::size_t idx = 0; idx < 2; ++idx) {
+                if (pfds[idx].fd < 0
+                    || (pfds[idx].revents & (POLLIN | POLLHUP | POLLERR))
+                        == 0) {
+                    continue;
+                }
+                const auto n = read(pfds[idx].fd, buf.data(), buf.size());
+                if (n > 0) {
+                    (idx == 0 ? stdout_buf : stderr_buf)
+                        .append(buf.data(), static_cast<std::size_t>(n));
+                } else if (n == 0 || errno != EINTR) {
+                    close(pfds[idx].fd);
+                    pfds[idx].fd = -1;
+                    --open_count;
+                }
+            }
+        }
+        // NOLINTEND(misc-include-cleaner)
+        if (pfds[0].fd >= 0) {
+            close(pfds[0].fd);
+        }
+        if (pfds[1].fd >= 0) {
+            close(pfds[1].fd);
+        }
+
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0) {
+            if (errno != EINTR) {
+                return std::unexpected("Failed waiting for shell command");
+            }
+        }
+
+        // NOLINTBEGIN(misc-include-cleaner) -- POSIX wait macros in
+        // <sys/wait.h>
+        const bool exited_ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        if (!exited_ok) {
+            std::string detail = !stderr_buf.empty() ? stderr_buf : stdout_buf;
+            while (!detail.empty()
+                && (detail.back() == '\n' || detail.back() == '\r')) {
+                detail.pop_back();
+            }
+            std::string reason;
+            if (WIFEXITED(status)) {
+                reason = std::format("exit code {}", WEXITSTATUS(status));
+            } else if (WIFSIGNALED(status)) {
+                reason = std::format("signal {}", WTERMSIG(status));
+            } else {
+                reason = "unknown status";
+            }
+            // NOLINTEND(misc-include-cleaner)
+            if (!detail.empty()) {
+                return std::unexpected(
+                    std::format("Command failed ({}):\n{}", reason, detail));
+            }
+            return std::unexpected(std::format("Command failed ({})", reason));
+        }
+        return stdout_buf;
+#endif
+    }
+
 } // namespace
 
 std::expected<std::string, std::string> fetch_url_cached(std::string_view url,
     const std::filesystem::path& cache_dir, std::size_t max_age_seconds,
+    bool offline, const HttpHeaders& headers)
+{
+    std::string key_seed("url:");
+    key_seed.append(url);
+    for (const auto& [k, v] : headers) {
+        key_seed.push_back('\0');
+        key_seed.append(k);
+        key_seed.push_back(':');
+        key_seed.append(v);
+    }
+    return run_cached(url, key_seed, cache_dir, max_age_seconds, offline,
+        [url, &headers] { return fetch_url(url, headers); });
+}
+
+std::expected<std::string, std::string> exec_shell_cached(std::string_view cmd,
+    const std::filesystem::path& cwd, const EnvList& env,
+    const std::filesystem::path& cache_dir, std::size_t max_age_seconds,
     bool offline)
 {
-    if (!offline && max_age_seconds == 0) {
-        return fetch_url(url);
-    }
-
-    const std::string key             = hash_cache_key(url);
-    const std::filesystem::path entry = cache_dir / (key + ".cache");
-    const auto entry_mtx              = cache_mutex_for(entry.string());
-    std::scoped_lock lock(*entry_mtx);
-
-    std::error_code ec;
-    const bool has_file = std::filesystem::exists(entry, ec)
-        && std::filesystem::is_regular_file(entry, ec);
-
-    if (offline) {
-        if (has_file) {
-            return read_file(entry);
-        }
-        return std::unexpected(
-            std::format("Offline mode: no cached response for '{}' in '{}'.",
-                url, cache_dir.string()));
-    }
-
-    if (has_file) {
-        const auto mtime = std::filesystem::last_write_time(entry, ec);
-        if (!ec) {
-            const auto now = std::filesystem::file_time_type::clock::now();
-            const auto age = now >= mtime
-                ? std::chrono::duration_cast<std::chrono::seconds>(now - mtime)
-                : std::chrono::seconds { 0 };
-            if (age.count() < static_cast<std::int64_t>(max_age_seconds)) {
-                auto cached = read_file(entry);
-                if (cached.has_value()) {
-                    return cached;
-                }
-            }
-        }
-    }
-
-    auto fetched = fetch_url(url);
-    if (!fetched) {
-        return fetched;
-    }
-
-    const auto tmp = cache_dir / (key + ".tmp");
-    if (write_file(tmp, *fetched).has_value()) {
-        std::filesystem::rename(tmp, entry, ec);
-        if (ec) {
-            ec.clear();
-            if (!write_file(entry, *fetched).has_value()) {
-                ec.clear();
-            }
-            std::filesystem::remove(tmp, ec);
-        }
-    }
-    return fetched;
+    std::string key_seed("exec:");
+    key_seed.append(cmd);
+    return run_cached(cmd, key_seed, cache_dir, max_age_seconds, offline,
+        [&cwd, cmd, &env] { return run_shell_stdout(cwd, cmd, env); });
 }
 
 } // namespace wm

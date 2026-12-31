@@ -9,7 +9,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <format>
-#include <print>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -21,8 +20,12 @@ volatile std::sig_atomic_t g_shutdown_requested = 0;
 
 void handle_shutdown_signal(int) { g_shutdown_requested = 1; }
 
-CLI::Option* add_build_options(
-    CLI::App* cmd, wm::BuildOptions& options, bool& skip_npm)
+struct BuildOptionHandles {
+    CLI::Option* out_opt = nullptr;
+};
+
+BuildOptionHandles add_build_options(
+    CLI::App* cmd, wm::BuildOptions& options, bool& skip_npm, bool& skip_exec)
 {
     cmd->add_option("-i,--input", options.input_dir, "Site root directory")
         ->default_val(".");
@@ -35,9 +38,14 @@ CLI::Option* add_build_options(
         "--drafts", options.include_drafts, "Include draft: true posts");
     cmd->add_flag(
         "--no-npm", skip_npm, "Skip npm install and npm hook scripts");
+    cmd->add_flag(
+        "--no-exec", skip_exec, "Disable <wm-exec> template command execution");
     cmd->add_flag("--offline", options.offline,
         "Use cached remote responses only (no network requests)");
-    return out_opt;
+    cmd->add_option("--allow-root", options.extra_roots,
+        "Additional root directory allowed for [each] src:, <wm-fetch>, and "
+        "JSON <wm-iter> (repeatable)");
+    return BuildOptionHandles { out_opt };
 }
 
 std::filesystem::path default_output_for_input(
@@ -59,19 +67,23 @@ int main(int argc, char** argv)
     app.require_subcommand(0, 1);
 
     wm::BuildOptions build_options;
-    bool skip_npm      = false;
-    auto* root_out_opt = add_build_options(&app, build_options, skip_npm);
+    bool skip_npm  = false;
+    bool skip_exec = false;
+    const auto root_handles
+        = add_build_options(&app, build_options, skip_npm, skip_exec);
 
-    auto* build_cmd     = app.add_subcommand("build", "Build the static site");
-    auto* build_out_opt = add_build_options(build_cmd, build_options, skip_npm);
+    auto* build_cmd = app.add_subcommand("build", "Build the static site");
+    const auto build_handles
+        = add_build_options(build_cmd, build_options, skip_npm, skip_exec);
 
     wm::ServeOptions serve_options;
-    bool serve_skip_npm = false;
-    bool disable_reload = false;
-    auto* serve_cmd     = app.add_subcommand(
+    bool serve_skip_npm  = false;
+    bool serve_skip_exec = false;
+    bool disable_reload  = false;
+    auto* serve_cmd      = app.add_subcommand(
         "serve", "Watch files, rebuild on change, and serve locally");
-    auto* serve_out_opt
-        = add_build_options(serve_cmd, serve_options.build, serve_skip_npm);
+    const auto serve_handles = add_build_options(
+        serve_cmd, serve_options.build, serve_skip_npm, serve_skip_exec);
     serve_cmd->add_option("--host", serve_options.host, "Bind address")
         ->default_val("127.0.0.1");
     serve_cmd->add_option("-p,--port", serve_options.port, "HTTP port")
@@ -115,7 +127,7 @@ int main(int argc, char** argv)
     CLI11_PARSE(app, argc, argv);
 
     if (skill_cmd->parsed()) {
-        std::print("{}", wm::embedded_skill());
+        wm::write_stdout_raw(wm::embedded_skill());
         return EXIT_SUCCESS;
     }
 
@@ -141,12 +153,13 @@ int main(int argc, char** argv)
     }
 
     if (serve_cmd->parsed()) {
-        if (serve_out_opt->count() == 0) {
+        if (serve_handles.out_opt->count() == 0) {
             serve_options.build.output_dir
                 = default_output_for_input(serve_options.build.input_dir);
         }
-        serve_options.build.run_npm = !serve_skip_npm;
-        serve_options.live_reload   = !disable_reload;
+        serve_options.build.run_npm    = !serve_skip_npm;
+        serve_options.build.allow_exec = !serve_skip_exec;
+        serve_options.live_reload      = !disable_reload;
 
         if (wm::is_interactive_tty()) {
             const auto res = wm::run_serve_ui(serve_options);
@@ -185,12 +198,14 @@ int main(int argc, char** argv)
         return EXIT_SUCCESS;
     }
 
-    if (root_out_opt->count() == 0 && build_out_opt->count() == 0) {
+    if (root_handles.out_opt->count() == 0
+        && build_handles.out_opt->count() == 0) {
         build_options.output_dir
             = default_output_for_input(build_options.input_dir);
     }
-    build_options.run_npm = !skip_npm;
-    const auto result     = wm::build_site(build_options);
+    build_options.run_npm    = !skip_npm;
+    build_options.allow_exec = !skip_exec;
+    const auto result        = wm::build_site(build_options);
     if (!result) {
         for (const std::string& warning : result.error().warnings) {
             wm::print_warning(warning);

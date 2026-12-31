@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <format>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -121,6 +122,84 @@ std::optional<std::filesystem::path> resolve_safe_path(
         return std::nullopt;
     }
     return candidate;
+}
+
+std::optional<std::filesystem::path> resolve_allowed_path(
+    const std::filesystem::path& canonical_root, std::string_view raw_rel,
+    std::span<const std::filesystem::path> extra_roots)
+{
+    if (extra_roots.empty()) {
+        return resolve_safe_path(canonical_root, raw_rel);
+    }
+    if (auto inside = resolve_safe_path(canonical_root, raw_rel);
+        inside.has_value()) {
+        return inside;
+    }
+
+    const std::string_view trimmed = trim_sv(raw_rel);
+    if (trimmed.empty()) {
+        return std::nullopt;
+    }
+    std::filesystem::path p(trimmed);
+    std::error_code ec;
+    auto candidate = p.is_absolute()
+        ? std::filesystem::weakly_canonical(p, ec)
+        : std::filesystem::weakly_canonical(canonical_root / p, ec);
+    if (ec) {
+        return std::nullopt;
+    }
+    if (is_path_within(candidate, canonical_root)) {
+        return candidate;
+    }
+    for (const std::filesystem::path& root : extra_roots) {
+        if (is_path_within(candidate, root)) {
+            return candidate;
+        }
+    }
+    return std::nullopt;
+}
+
+std::expected<HttpHeaders, std::string> parse_http_headers(std::string_view raw)
+{
+    HttpHeaders out;
+    std::size_t pos = 0;
+    while (pos < raw.size()) {
+        std::size_t end = raw.find_first_of(";\n", pos);
+        if (end == std::string_view::npos) {
+            end = raw.size();
+        }
+        const std::string_view entry = trim_sv(raw.substr(pos, end - pos));
+        pos                          = (end < raw.size()) ? (end + 1) : end;
+        if (entry.empty()) {
+            continue;
+        }
+        const std::size_t colon = entry.find(':');
+        if (colon == std::string_view::npos) {
+            return std::unexpected(std::format(
+                "Invalid HTTP header '{}': expected 'Name: Value'.", entry));
+        }
+        const std::string_view name  = trim_sv(entry.substr(0, colon));
+        const std::string_view value = trim_sv(entry.substr(colon + 1));
+        if (name.empty()) {
+            return std::unexpected(std::format(
+                "Invalid HTTP header '{}': empty header name.", entry));
+        }
+        for (const char ch : name) {
+            const auto u = static_cast<unsigned char>(ch);
+            if (u <= 0x20 || u >= 0x7F || ch == ':') {
+                return std::unexpected(std::format(
+                    "Invalid character in HTTP header name '{}'.", name));
+            }
+        }
+        for (const char ch : value) {
+            if (ch == '\r' || ch == '\n' || ch == '\0') {
+                return std::unexpected(std::format(
+                    "Invalid control character in HTTP header '{}'.", name));
+            }
+        }
+        out.emplace_back(std::string(name), std::string(value));
+    }
+    return out;
 }
 
 std::filesystem::path clean_html_out_rel(const std::filesystem::path& page_rel)

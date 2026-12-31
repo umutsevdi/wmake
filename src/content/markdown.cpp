@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -226,13 +227,17 @@ namespace {
         return out;
     }
 
-    RenderedMarkdown render_markdown_full(std::string_view body)
+    RenderedMarkdown render_markdown_full(
+        std::string_view body, bool smart_typography)
     {
         ensure_extensions_registered();
 
-        constexpr int CMARK_OPTIONS = CMARK_OPT_DEFAULT | CMARK_OPT_UNSAFE;
+        int cmark_options = CMARK_OPT_DEFAULT | CMARK_OPT_UNSAFE;
+        if (smart_typography) {
+            cmark_options |= CMARK_OPT_SMART;
+        }
 
-        const CmarkParserPtr parser(cmark_parser_new(CMARK_OPTIONS));
+        const CmarkParserPtr parser(cmark_parser_new(cmark_options));
         if (!parser) {
             throw std::runtime_error("Failed to create cmark-gfm parser");
         }
@@ -254,7 +259,7 @@ namespace {
         auto headings              = collect_headings(document.get());
         const bool has_highlighted = highlight_code_blocks(document.get());
 
-        const CstrPtr rendered(cmark_render_html(document.get(), CMARK_OPTIONS,
+        const CstrPtr rendered(cmark_render_html(document.get(), cmark_options,
             cmark_parser_get_syntax_extensions(parser.get())));
         if (!rendered) {
             throw std::runtime_error("Failed to render markdown document");
@@ -265,6 +270,33 @@ namespace {
         out.headings             = std::move(headings);
         out.has_highlighted_code = has_highlighted;
         return out;
+    }
+
+    struct StrippedPrefix {
+        std::string order;
+        std::string slug;
+    };
+
+    std::optional<StrippedPrefix> strip_numeric_prefix(std::string_view stem)
+    {
+        std::size_t digits = 0;
+        while (digits < stem.size() && stem[digits] >= '0'
+            && stem[digits] <= '9') {
+            ++digits;
+        }
+        if (digits == 0 || digits + 1 >= stem.size()
+            || (stem[digits] != '_' && stem[digits] != '-')) {
+            return std::nullopt;
+        }
+        std::string rest_slug = slugify(stem.substr(digits + 1));
+        if (rest_slug.empty()) {
+            return std::nullopt;
+        }
+        std::string_view num = stem.substr(0, digits);
+        while (num.size() > 1 && num.front() == '0') {
+            num.remove_prefix(1);
+        }
+        return StrippedPrefix { std::string(num), std::move(rest_slug) };
     }
 
     std::size_t count_words(std::string_view text) noexcept
@@ -298,7 +330,7 @@ namespace {
 std::expected<MarkdownDoc, std::string> load_markdown_doc(
     const std::filesystem::path& abs_path,
     const std::filesystem::path& pages_root,
-    const std::filesystem::path& route_dir)
+    const std::filesystem::path& route_dir, MarkdownOptions md_opts)
 {
     auto raw = read_file(abs_path);
     if (!raw) {
@@ -330,7 +362,24 @@ std::expected<MarkdownDoc, std::string> load_markdown_doc(
         return std::unexpected(std::move(valid.error()));
     }
 
+    bool smart_typography = md_opts.smart_typography;
+    if (const auto sit = fm.meta.find("smart"); sit != fm.meta.end()) {
+        const std::string lower = ascii_lower(sit->second);
+        if (lower == "true" || lower == "yes" || lower == "1") {
+            smart_typography = true;
+        } else if (lower == "false" || lower == "no" || lower == "0") {
+            smart_typography = false;
+        }
+    }
+
     std::string slug = rel_path.stem().string();
+    std::optional<std::string> derived_order;
+    if (md_opts.strip_prefix) {
+        if (auto stripped = strip_numeric_prefix(slug); stripped.has_value()) {
+            slug          = std::move(stripped->slug);
+            derived_order = std::move(stripped->order);
+        }
+    }
     if (const auto it = fm.meta.find("slug"); it != fm.meta.end()) {
         slug = it->second;
     }
@@ -340,7 +389,7 @@ std::expected<MarkdownDoc, std::string> load_markdown_doc(
         : (rel_dir / (slug + ".html"));
     const auto out_rel  = clean_html_out_rel(html_rel);
 
-    auto rendered         = render_markdown_full(fm.body);
+    auto rendered         = render_markdown_full(fm.body, smart_typography);
     const std::size_t wc  = count_words(fm.body);
     const std::size_t min = wc == 0 ? 1 : (wc + 199) / 200;
 
@@ -352,6 +401,18 @@ std::expected<MarkdownDoc, std::string> load_markdown_doc(
     doc.slug     = std::move(slug);
     doc.url      = clean_out_url(out_rel);
     doc.meta     = std::move(fm.meta);
+    if (derived_order.has_value()) {
+        doc.meta.try_emplace("order", std::move(*derived_order));
+    }
+    if (const auto tit = doc.meta.find("title");
+        tit == doc.meta.end() || tit->second.empty()) {
+        for (const HeadingEntry& h : rendered.headings) {
+            if (h.level == 1 && !h.text.empty()) {
+                doc.meta.insert_or_assign("title", h.text);
+                break;
+            }
+        }
+    }
     doc.meta.insert_or_assign("url", doc.url);
     doc.meta.insert_or_assign("slug", doc.slug);
     doc.meta.try_emplace("word_count", std::to_string(wc));

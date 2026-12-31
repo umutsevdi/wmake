@@ -321,3 +321,22 @@ TEST_CASE("check_script_js detects TypeScript in plain scripts and JS syntax "
         CHECK(bad_js->message.contains("JavaScript syntax error"));
     }
 }
+
+TEST_CASE("parse_http_headers parses semicolon and newline header pairs")
+{
+    const auto parsed = wm::parse_http_headers(
+        "Accept: application/vnd.github+json; Authorization: Bearer tok123\n"
+        "X-Custom: a:b:c");
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->size() == 3);
+    CHECK((*parsed)[0].first == "Accept");
+    CHECK((*parsed)[0].second == "application/vnd.github+json");
+    CHECK((*parsed)[1].first == "Authorization");
+    CHECK((*parsed)[1].second == "Bearer tok123");
+    CHECK((*parsed)[2].first == "X-Custom");
+    CHECK((*parsed)[2].second == "a:b:c");
+
+    CHECK_FALSE(wm::parse_http_headers("MissingColon").has_value());
+    CHECK_FALSE(wm::parse_http_headers(": empty-name").has_value());
+    CHECK_FALSE(wm::parse_http_headers("Bad Name: val").has_value());
+}

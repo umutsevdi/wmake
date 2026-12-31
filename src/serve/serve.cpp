@@ -121,8 +121,10 @@ namespace {
 
     class SiteWatcher {
     public:
-        explicit SiteWatcher(std::filesystem::path input_dir)
+        explicit SiteWatcher(std::filesystem::path input_dir,
+            std::vector<std::filesystem::path> extra_roots = { })
             : m_input_dir(std::move(input_dir))
+            , m_extra_roots(std::move(extra_roots))
         {
             refresh();
         }
@@ -157,10 +159,10 @@ namespace {
                 }
                 const auto rel = std::filesystem::relative(
                     entry.path(), m_input_dir, item_ec);
-                if (item_ec) {
-                    continue;
-                }
-                snap.emplace(rel.generic_string(), stat_file(entry.path()));
+                const std::string key = (!item_ec && !rel.empty())
+                    ? rel.generic_string()
+                    : entry.path().generic_string();
+                snap.emplace(key, stat_file(entry.path()));
             }
         }
 
@@ -185,8 +187,19 @@ namespace {
             const auto canonical_in
                 = std::filesystem::weakly_canonical(m_input_dir, ec);
             if (!ec) {
-                for (const auto& extra_dir :
-                    scan_decoupled_each_dirs(m_input_dir, canonical_in)) {
+                std::vector<std::filesystem::path> canon_extra;
+                for (const auto& r : m_extra_roots) {
+                    std::error_code rec;
+                    const auto resolved = r.is_absolute()
+                        ? std::filesystem::weakly_canonical(r, rec)
+                        : std::filesystem::weakly_canonical(
+                              canonical_in / r, rec);
+                    if (!rec) {
+                        canon_extra.push_back(resolved);
+                    }
+                }
+                for (const auto& extra_dir : scan_decoupled_each_dirs(
+                         m_input_dir, canonical_in, canon_extra)) {
                     scan_dir(extra_dir, snap);
                 }
             }
@@ -194,6 +207,7 @@ namespace {
         }
 
         std::filesystem::path m_input_dir;
+        std::vector<std::filesystem::path> m_extra_roots;
         Snapshot m_last;
     };
 
@@ -252,7 +266,8 @@ namespace {
             const std::stop_token& stop)
         {
             run_rebuild(true);
-            SiteWatcher watcher(m_options.build.input_dir);
+            SiteWatcher watcher(
+                m_options.build.input_dir, m_options.build.extra_roots);
 
             httplib::Server server;
             register_routes(server);

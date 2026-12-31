@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -674,20 +675,38 @@ std::expected<void, std::string> TemplateVm::finish_fetch(
             "http(s):// URL."));
     }
 
-    const auto fallback   = find_attribute(info.open_tag, source, "default");
-    const auto esc_attr   = find_attribute(info.open_tag, source, "escape");
-    const auto strip_attr = find_attribute(info.open_tag, source, "strip");
-    const auto cached_res = validate_uint_attr(info.open_tag, source, loc,
+    const auto fallback    = find_attribute(info.open_tag, source, "default");
+    const auto esc_attr    = find_attribute(info.open_tag, source, "escape");
+    const auto strip_attr  = find_attribute(info.open_tag, source, "strip");
+    const auto headers_val = resolved.find("headers");
+    const auto cached_res  = validate_uint_attr(info.open_tag, source, loc,
         "wm-fetch", "cached", 0, std::size_t { 315360000 }, 0);
     if (!cached_res) {
         return std::unexpected(cached_res.error());
+    }
+    HttpHeaders headers;
+    if (headers_val.has_value() && !headers_val->empty()) {
+        auto parsed = parse_http_headers(*headers_val);
+        if (!parsed) {
+            return std::unexpected(format_error(loc, info.open_tag, source,
+                std::format("<wm-fetch> {}", parsed.error()),
+                "Pass semicolon-separated 'Name: Value' pairs, e.g. "
+                "headers=\"Accept: application/json\"."));
+        }
+        headers = std::move(*parsed);
     }
     const EscapeMode mode = (esc_attr.has_value() && *esc_attr == "true")
         ? ESCAPE_HTML
         : ESCAPE_NONE;
 
+    const std::span<const std::filesystem::path> extra_roots
+        = m_ctx.extra_roots != nullptr
+        ? std::span<const std::filesystem::path>(*m_ctx.extra_roots)
+        : std::span<const std::filesystem::path> { };
+
     auto fetched = load_resource_text(*src_val, m_ctx.input_dir, loc,
-        info.open_tag, source, "wm-fetch", *cached_res, m_ctx.offline);
+        info.open_tag, source, "wm-fetch", *cached_res, m_ctx.offline, headers,
+        extra_roots);
 
     if (!fetched) {
         if (fetched.error().contains("escapes the site root directory")) {
@@ -739,6 +758,122 @@ std::expected<void, std::string> TemplateVm::handle_fetch(
     return eval_attrs_then(frame_idx, info.open_tag,
         [this, info, frame_idx](const EvalAttrs& resolved) {
             return finish_fetch(info, frame_idx, resolved);
+        });
+}
+
+std::expected<void, std::string> TemplateVm::finish_exec(
+    const TagInfo& info, std::size_t frame_idx, const EvalAttrs& resolved)
+{
+    const RenderFrame& frame      = m_frames[frame_idx];
+    const std::string_view source = frame.source;
+    const SourceLoc loc { frame.file_name, frame.base_line };
+
+    if (!m_ctx.allow_exec) {
+        return std::unexpected(format_error(loc, info.open_tag, source,
+            "<wm-exec> is disabled (--no-exec).",
+            "Remove --no-exec to allow build-time command execution."));
+    }
+
+    const auto cmd_val = resolved.find("cmd");
+    if (!cmd_val.has_value() || cmd_val->empty()) {
+        return std::unexpected(format_error(loc, info.open_tag, source,
+            "<wm-exec> is missing the required 'cmd' attribute.",
+            "Pass a shell command, e.g. <wm-exec cmd=\"git rev-parse --short "
+            "HEAD\" />."));
+    }
+
+    const auto fallback   = find_attribute(info.open_tag, source, "default");
+    const auto esc_attr   = find_attribute(info.open_tag, source, "escape");
+    const auto strip_attr = find_attribute(info.open_tag, source, "strip");
+    const auto trim_attr  = find_attribute(info.open_tag, source, "trim");
+    const auto cached_res = validate_uint_attr(info.open_tag, source, loc,
+        "wm-exec", "cached", 0, std::size_t { 315360000 }, 0);
+    if (!cached_res) {
+        return std::unexpected(cached_res.error());
+    }
+
+    const EscapeMode mode = (esc_attr.has_value() && *esc_attr == "true")
+        ? ESCAPE_HTML
+        : ESCAPE_NONE;
+    const bool trim_nl    = !trim_attr.has_value() || *trim_attr == "true";
+
+    EnvList env;
+    if (m_ctx.exec_env != nullptr) {
+        env = *m_ctx.exec_env;
+    } else if (m_ctx.dotenv != nullptr) {
+        for (const auto& [k, v] : *m_ctx.dotenv) {
+            if (!get_env(k).has_value()) {
+                env.emplace_back(k, v);
+            }
+        }
+    }
+    if (const MarkdownDoc* doc = m_scopes[frame.scope_id].active_doc;
+        doc != nullptr) {
+        if (!doc->url.empty()) {
+            env.emplace_back("WMAKE_URL", doc->url);
+        }
+        if (!doc->slug.empty()) {
+            env.emplace_back("WMAKE_SLUG", doc->slug);
+        }
+    }
+
+    auto res = exec_shell_cached(*cmd_val, m_ctx.input_dir, env,
+        m_ctx.input_dir / ".wmake-cache", *cached_res, m_ctx.offline);
+    if (!res) {
+        if (fallback.has_value()) {
+            append_escaped(out(), *fallback, mode);
+            return { };
+        }
+        return std::unexpected(format_error(loc, info.open_tag, source,
+            std::format("<wm-exec> failed for '{}': {}", *cmd_val, res.error()),
+            "Fix the command or add default=\"...\" as a fallback."));
+    }
+
+    std::string_view body = *res;
+    if (strip_attr.has_value() && *strip_attr == "frontmatter") {
+        body = parse_frontmatter(body).body;
+    }
+    if (trim_nl) {
+        while (!body.empty() && (body.back() == '\n' || body.back() == '\r')) {
+            body.remove_suffix(1);
+        }
+    }
+
+    append_escaped(out(), body, mode);
+    return { };
+}
+
+std::expected<void, std::string> TemplateVm::handle_exec(
+    const TagInfo& info, std::size_t frame_idx)
+{
+    const RenderFrame& frame      = m_frames[frame_idx];
+    const std::string_view source = frame.source;
+    const SourceLoc loc { frame.file_name, frame.base_line };
+    if (auto res = validate_allowed_attrs(
+            info.open_tag, source, loc, "wm-exec", EXEC_ATTRS);
+        !res) {
+        return res;
+    }
+    if (auto res
+        = validate_bool_attr(info.open_tag, source, loc, "wm-exec", "escape");
+        !res) {
+        return res;
+    }
+    if (auto res
+        = validate_bool_attr(info.open_tag, source, loc, "wm-exec", "trim");
+        !res) {
+        return res;
+    }
+    if (const auto strip_attr = find_attribute(info.open_tag, source, "strip");
+        strip_attr.has_value() && *strip_attr != "frontmatter") {
+        return std::unexpected(format_error(loc, info.open_tag, source,
+            std::format(
+                "Invalid value '{}' for 'strip' on <wm-exec>.", *strip_attr),
+            "Expected strip=\"frontmatter\"."));
+    }
+    return eval_attrs_then(frame_idx, info.open_tag,
+        [this, info, frame_idx](const EvalAttrs& resolved) {
+            return finish_exec(info, frame_idx, resolved);
         });
 }
 
@@ -857,6 +992,11 @@ std::expected<std::string, std::string> TemplateVm::run()
                     break;
                 case TAG_FETCH:
                     if (auto res = handle_fetch(info, frame_idx); !res) {
+                        return std::unexpected(std::move(res.error()));
+                    }
+                    break;
+                case TAG_EXEC:
+                    if (auto res = handle_exec(info, frame_idx); !res) {
                         return std::unexpected(std::move(res.error()));
                     }
                     break;

@@ -24,11 +24,11 @@ wmake init my-site -y -t blog --title "My Site" --url "https://example.com"
 # Optional flags: --git, --npm, -f/--force
 
 # Production build (default subcommand; skips draft: true posts; -o defaults to <input>/out)
-wmake build [-i .] [-o <input>/out] [-j 0] [--drafts] [--no-npm] [--offline]
+wmake build [-i .] [-o <input>/out] [-j 0] [--drafts] [--no-npm] [--no-exec] [--offline] [--allow-root <dir> ...]
 
 # Dev server (auto-headless when non-TTY; watches src/, static/, package.json,
 # .env, and every [each].html src: directory)
-wmake serve [-i .] [-o <input>/out] [--host 127.0.0.1] [-p 8080] [--poll 200] [--no-reload] [--no-npm] [--offline]
+wmake serve [-i .] [-o <input>/out] [--host 127.0.0.1] [-p 8080] [--poll 200] [--no-reload] [--no-npm] [--no-exec] [--offline] [--allow-root <dir> ...]
 
 # Print the bundled agent skill (SKILL.md) to stdout
 wmake skill > ~/.config/agent/wmake/SKILL.md
@@ -47,9 +47,10 @@ Use `-t full` instead of `-t blog` if the site uses Tailwind CSS or an npm asset
 Migration checklist:
 
 - **Site constants -> `.env`**: Put `SITE_TITLE`, `SITE_URL`, etc. in a committed root `.env` and read them with `<wm-getenv key="SITE_URL" />` instead of repeating `default="..."` across templates.
-- **Keep existing Markdown in place**: Point `[each].html`'s `src:` frontmatter at your existing content folder (e.g. `src: src/content/blog`) instead of moving files or writing a content schema.
+- **Colocate Markdown in `src/pages/` by default**: Place `.md` files directly next to their `[each].html` (e.g. `src/pages/blog/post.md` alongside `src/pages/blog/[each].html`, or `src/pages/about.md` alongside `src/pages/[each].html`). Only use `[each].html`'s `src:` frontmatter when Markdown must stay outside `src/pages/` (e.g. `src: ../docs` with `--allow-root ..` in a monorepo, or an existing directory you cannot move). Add `strip_prefix: true` for ordered filenames like `01_Intro.md`, and `smart: true` for smart typography.
+- **Static & root files -> `static/`**: Place assets (`css/`, `logo.svg`) and root files (`CNAME`, `.nojekyll`, `robots.txt`, `favicon.ico`) in `static/` (copied verbatim to `out/` root).
 - **Keep one ISO `date` key**: Use `<wm-meta key="date" format="%b %-d, %Y" />`, `format="iso"`, and `format="rfc822"` instead of helper components or duplicated formatted date keys in frontmatter.
-- **Replace JS/TS feed endpoints with `[post]` templates**: Port `rss.xml`, `sitemap.xml`, `robots.txt`, and `llms.txt` to declarative `[post]` files using `<wm-iter>` (which defaults to `accept="*.html"` in `[post]`) and `<wm-fetch strip="frontmatter" cached="86400">`.
+- **Replace JS/TS feed endpoints with `[post]` templates**: Port `rss.xml`, `sitemap.xml`, `robots.txt`, and `llms.txt` to declarative `[post]` files using `<wm-iter>` (which defaults to `accept="*.html"` in `[post]`), `<wm-fetch strip="frontmatter" cached="86400">`, and `<wm-exec>` for one-off CLI transforms (`jq`, `sed`, `git`, `pandoc`).
 - **Add `lang="ts"` on TypeScript `<script>` blocks**: Unlike Astro, `wmake` does not strip types from bare `<script>` tags (it emits a build warning if TS syntax is found without `lang="ts"`).
 - **Verify output beyond exit code 0**: Confirm `wmake build` produces zero `warning:` lines, test `wmake build --offline` if using remote `<wm-fetch cached="...">`, validate XML feeds, and diff rendered HTML/styles against the original site.
 
@@ -58,14 +59,18 @@ Migration checklist:
 ```text
 site/
 ├── .env                      # Site-level build variables (SITE_TITLE, SITE_URL, ...)
-├── .wmake-cache/             # Auto-created remote fetch cache (gitignored)
-├── static/                   # Copied verbatim to out/static/
+├── .wmake-cache/             # Auto-created remote/exec cache (gitignored)
+├── static/                   # Copied verbatim to out/ root (css/, logo.svg, CNAME, .nojekyll, robots.txt, ...)
 ├── package.json              # Optional npm dependencies and wmake:pre / wmake:post hooks
-├── content/                  # Optional external Markdown dirs for [each].html src:
 ├── data/                     # Optional JSON/text files for <wm-iter type="json"> / <wm-fetch>
 └── src/
     ├── comp/                 # Reusable HTML layouts & components (never emitted as pages)
-    └── pages/                # Routes, Markdown collections, and [pre]/[post] templates
+    └── pages/                # Routes, colocated .md collections, and [pre]/[post] templates
+        ├── index.html
+        └── blog/
+            ├── [each].html   # Template for colocated *.md in this folder
+            ├── [list].html   # Index page for /blog/
+            └── post.md       # -> /blog/post/
 ```
 
 Other files inside `src/` (e.g. `src/main.ts`, `src/styles.css`) are ignored by `wmake` and can be compiled by npm hooks.
@@ -74,7 +79,8 @@ Other files inside `src/` (e.g. `src/main.ts`, `src/styles.css`) are ignored by 
 
 | Source | Output (`out/`) | URL | Rules |
 | --- | --- | --- | --- |
-| `static/css/app.css` | `out/static/css/app.css` | `/static/css/app.css` | Copied verbatim |
+| `static/css/app.css` | `out/css/app.css` | `/css/app.css` | Copied verbatim to `out/` root |
+| `static/CNAME` | `out/CNAME` | `/CNAME` | Root files (`CNAME`, `.nojekyll`, `robots.txt`) work directly; collisions with pages fail the build |
 | `src/pages/index.html` | `out/index.html` | `/` | Root page |
 | `src/pages/about.html` | `out/about/index.html` | `/about/` | Clean URLs for all `.html` except `index.html` and `404.html` |
 | `src/pages/about.html` (`slug: company`) | `out/company/index.html` | `/company/` | `slug:` frontmatter renames the output path and URL |
@@ -99,23 +105,26 @@ Path resolution depends on the tag (errors print the resolved absolute path and 
 | `<wm-iter>` file mode `src="..."` | Current page folder in `src/pages/` (`[pre]`/main) or `out/` (`[post]`) | Starts from `src/pages/` (`[pre]`/main) or `out/` (`[post]`) |
 | `<wm-emit path="...">` | Current page folder in `out/` | Starts from `out/` root |
 
-### Decoupled `[each].html` Collections
+### External `[each].html` Collections (`src:`)
 
-`[each].html` can read Markdown from outside `src/pages/`:
+By default, `[each].html` renders `.md` files colocated in the same folder under `src/pages/`. When Markdown must live outside `src/pages/` (such as shared monorepo docs with `--allow-root <dir>`), set `src:` in `[each].html` frontmatter:
 
 ```html
 ---
-src: content/docs
+src: ../docs
+strip_prefix: true
+smart: true
 pager_sort: order
 ---
 <h1><wm-meta key="title" /></h1>
 <wm-md />
 ```
 
-- `src`: directory relative to the project root (must exist and stay inside the project). Only `.md` files directly inside it are loaded; subdirectories are skipped.
-- Output routes live under the `[each].html` folder (`src/pages/docs/[each].html` + `content/docs/intro.md` -> `/docs/intro/`).
+- `src`: directory relative to the project root (must stay inside the project root or an `--allow-root` directory). Only `.md` files directly inside it are loaded; subdirectories are skipped.
+- `strip_prefix: true`: strips leading numeric prefixes (`04_Sessions.md`, `02-getting-started.md`) into clean slugified routes (`sessions`, `getting-started`) and populates `order` from the numeric prefix when not set in frontmatter.
+- `smart: true`: enables `cmark-gfm` smart typography (curly quotes, en/em dashes, ellipses) for the collection (overridable per `.md` file with `smart: true|false`).
 - `pager_sort`: frontmatter key for `prev_*`/`next_*` ordering (`-` prefix for descending).
-- `wmake serve` watches decoupled `src:` directories automatically.
+- `wmake serve` watches external `src:` directories automatically.
 
 ## Site Configuration (`.env`)
 
@@ -152,8 +161,8 @@ draft: true
 
 | Context | Computed Keys |
 | --- | --- |
-| Markdown (`[each].html`) | `url`, `slug`, `word_count`, `reading_time` (`"N min read"`), `prev_url`, `prev_title`, `next_url`, `next_title` (ordered naturally by `pager_sort:`, else `order` if any doc sets it, else `date`, else path) |
-| Regular `.html` page | `url`, `slug`, plus all HTML frontmatter keys |
+| Markdown (`[each].html`) | `url`, `slug`, `title` (falls back to first `<h1>` when omitted in frontmatter), `order` (from `NN_` filename when `strip_prefix: true`), `word_count`, `reading_time` (`"N min read"`), `prev_url`, `prev_title`, `next_url`, `next_title` (ordered naturally by `pager_sort:`, else `order` if any doc sets it, else `date`, else path) |
+| Regular `.html` page | `url`, `slug`, `title` (falls back to rendered `<title>` for `[post]` when omitted in frontmatter), plus all HTML frontmatter keys |
 | `[list].html` page | `url`, `slug`, `page_num`, `page_count`, `prev_page_url`, `next_page_url`, plus `[list].html` frontmatter |
 | `<wm-emit>` page | `url`, `slug`, plus inherited active-doc metadata |
 | `<wm-iter>` loop (every mode) | `index` (0-based), `index1` (1-based), `first` (`true`/`false`), `last` (`true`/`false`), `count` |
@@ -169,7 +178,7 @@ draft: true
 
 ## Template Tags (`<wm-*>`)
 
-All 12 tags (unknown `<wm-*>` tags or unknown attributes fail the build with `file:line:col`):
+All 13 tags (unknown `<wm-*>` tags or unknown attributes fail the build with `file:line:col`):
 
 | Tag | Attributes | Purpose |
 | --- | --- | --- |
@@ -179,16 +188,17 @@ All 12 tags (unknown `<wm-*>` tags or unknown attributes fail the build with `fi
 | `<wm-meta />` | `key` (required), `type` (`comp`\|`page`), `default`, `raw` (`true`\|`false`), `format` | Inserts component prop, loop variable, or page meta (`comp` then `page` by default). Escaped in `.html`/`.xml`/`.svg` unless `raw="true"`. Optional ISO-8601 date `format`. |
 | `<wm-md />` | *(none)* | Inserts rendered GFM HTML for the active Markdown document. |
 | `<wm-toc />` | `min` (`1`–`6`, default `2`), `max` (`1`–`6`, default `4`) | Emits `<nav class="wm-toc"><ul><li class="wm-toc-hN"><a href="#id">...</a></li></ul></nav>`. |
-| `<wm-iter>` | Files: `type`, `src`, `depth`, `accept`, `ignore`, `where`, `cond`, `value`, `group`, `sep`, `sort`, `missing`, `limit`, `paginate`<br>Split: `type="split"`, `key`, `sep`, `sort`, `limit`<br>JSON: `type="json"`, `src`, `key`, `where`, `cond`, `value`, `sep`, `sort`, `missing`, `limit`, `cached` | Repeats body per matched file, grouped frontmatter value, delimited string item, or JSON array item. Must have `</wm-iter>`. Each mode rejects other modes' attributes. |
+| `<wm-iter>` | Files: `type`, `src`, `depth`, `accept`, `ignore`, `where`, `cond`, `value`, `group`, `sep`, `sort`, `missing`, `limit`, `paginate`, `require`<br>Split: `type="split"`, `key`, `sep`, `sort`, `limit`, `require`<br>JSON: `type="json"`, `src`, `key`, `where`, `cond`, `value`, `sep`, `sort`, `missing`, `limit`, `cached`, `headers`, `require` | Repeats body per matched file, grouped frontmatter value, delimited string item, or JSON array item. Must have `</wm-iter>`. Each mode rejects other modes' attributes. |
 | `<wm-emit>` | `slug` or `path` (exactly one required) | Emits rendered body as a standalone file in `out/` while outputting nothing into the enclosing page. Works in any phase; nested `<wm-emit>` fails the build. |
 | `<wm-if>` | `cond` (`exist`\|`eq`\|`neq`\|`match`\|`nmatch`\|`contains`\|`ncontains`\|`gt`\|`gte`\|`lt`\|`lte`), `type` (`page`\|`comp`\|`env`\|`slot`), `key` (optional for `slot`), `value` (required unless `exist`) | Conditional block. Must have `</wm-if>`. |
 | `<wm-else>` | *(none)* | Optional fallback directly inside `<wm-if>...</wm-if>`. |
 | `<wm-getenv />` | `key` (required), `default`, `raw` (`true`\|`false`) | Reads OS env var, falling back to `.env`. Escaped like `<wm-meta>` unless `raw="true"`. |
-| `<wm-fetch />` | `src` (required), `default`, `escape` (`true`\|`false`), `strip` (`frontmatter`), `cached` (seconds) | Injects local file (project-root relative) or `http(s)://` URL at build time. |
+| `<wm-fetch />` | `src` (required), `default`, `escape` (`true`\|`false`), `strip` (`frontmatter`), `cached` (seconds), `headers` | Injects local file (project-root or `--allow-root` relative) or `http(s)://` URL at build time. |
+| `<wm-exec />` | `cmd` (required), `default`, `escape` (`true`\|`false`), `strip` (`frontmatter`), `trim` (`true`\|`false`), `cached` (seconds) | Runs a shell command in the project root at build time and injects its stdout (disabled by `--no-exec`). |
 
 ### Inline Tags Inside Attributes
 
-`<wm-meta>`, `<wm-getenv>`, `<wm-if>`, and `<wm-iter>` expand inside quoted HTML attributes, `<wm-comp>` props, and `<wm-fetch src="...">` in the caller's scope. Either alternate quote styles (`'` inside `"`) or escape inner quotes (`\"` inside `"`, `\'` inside `'`). Unescaped colliding quotes fail with a `quote collision` error.
+`<wm-meta>`, `<wm-getenv>`, `<wm-if>`, `<wm-iter>`, and `<wm-exec>` expand inside quoted HTML attributes, `<wm-comp>` props, `<wm-fetch src/headers>`, and `<wm-exec cmd>`. Either alternate quote styles (`'` inside `"`) or escape inner quotes (`\"` inside `"`, `\'` inside `'`). Unescaped colliding quotes fail with a `quote collision` error.
 
 ```html
 <wm-comp src="/base.html"
@@ -229,15 +239,17 @@ Parses ISO-8601 inputs (`YYYY-MM-DD`, `YYYY-MM-DD[T ]HH:MM[:SS][.fff][Z|±HH:MM]
 - `where` / `cond` / `value` / `sep`: pre-loop filter using `<wm-if>` operators (`cond` defaults to `eq` with `value`, `exist` without). Runs before `group`, `sort`, `limit`, and `paginate`.
 - `group` / `sep`: deduplicates frontmatter values (split by `sep`, default `,`; pass `sep=""` for unsplit strings). Exposes `value`, `slug`, `item_count`; `sort` accepts `value`, `-value`, `slug`, `-slug`, `item_count`, `-item_count`.
 - `sort` / `missing`: natural ascending (`order`, `date`) or descending (`-date`). `missing` handles items without the sort key: `warn` (default: sort last + warn), `last` (sort last silently), `first` (sort first silently), `skip` (drop them).
+- `require`: minimum number of matched items required (fails the build with `file:line:col` if fewer match; available on `files`, `split`, and `json` modes).
 
 **Split mode (`type="split"`)**:
-- `key` (required, `comp` then `page`), `sep` (default `,`), `sort` (`value`/`-value`/`slug`/`-slug`), `limit`. Exposes `value` and `slug`.
+- `key` (required, `comp` then `page`), `sep` (default `,`), `sort` (`value`/`-value`/`slug`/`-slug`), `limit`, `require`. Exposes `value` and `slug`.
 
 **JSON mode (`type="json"`)**:
-- `src`: local file (project-root relative) or `http(s)://` URL; optional when nested inside an outer JSON loop.
+- `src`: local file (project-root or `--allow-root` relative) or `http(s)://` URL; optional when nested inside an outer JSON loop.
+- `headers`: semicolon- or newline-separated `Name: Value` HTTP headers for remote URLs (supports `<wm-getenv>` inline expansion).
 - `cached`: optional cache TTL in seconds (`cached="3600"`) for remote URLs under `.wmake-cache/`.
 - `key`: dotted path to an array (default: root array).
-- `where`, `cond`, `value`, `sep`, `sort`, `missing`, `limit`: same semantics as file mode; scalar arrays work with `contains`/`ncontains`.
+- `where`, `cond`, `value`, `sep`, `sort`, `missing`, `limit`, `require`: same semantics as file mode; scalar arrays work with `contains`/`ncontains`.
 - Scalars expose `value`; objects expose fields by name and nested objects by dotted path (`author.login`); scalar arrays join with `, `; object arrays are iterated via nested `<wm-iter type="json" key="...">`.
 
 **`<wm-emit>`**:
@@ -259,17 +271,29 @@ Parses ISO-8601 inputs (`YYYY-MM-DD`, `YYYY-MM-DD[T ]HH:MM[:SS][.fff][Z|±HH:MM]
 </wm-iter>
 ```
 
-### `<wm-fetch>` Details
+### `<wm-fetch>` and `<wm-exec>` Details
 
-- Local paths resolve relative to the project root (escaping fails the build). Remote `http://`/`https://` URLs are fetched at build time.
-- `strip="frontmatter"`: strips leading `---` YAML frontmatter before insertion (ideal for including Markdown content in plain-text feeds like `llms.txt`).
+**`<wm-fetch>`**:
+- Local paths resolve relative to the project root (or an explicit `--allow-root <dir>`; escaping fails the build). Remote `http://`/`https://` URLs are fetched at build time.
+- `headers="..."`: semicolon- or newline-separated `Name: Value` HTTP headers for remote URLs (supports `<wm-getenv>`).
+- `strip="frontmatter"`: strips leading `---` YAML frontmatter before insertion.
 - `escape="true"`: HTML/XML-escapes the fetched text.
 - `cached="<seconds>"`: caches remote responses in `.wmake-cache/` for `N` seconds (e.g. `cached="86400"`).
-- `--offline`: serves cached remote responses regardless of age without network requests; uncached URLs use `default="..."` or fail the build.
+- `--offline`: serves cached responses regardless of age without network requests; uncached URLs use `default="..."` or fail the build.
+
+**`<wm-exec>`**:
+- Runs `cmd` in the project root (`sh -c` on POSIX, `cmd.exe /c` on Windows) and injects **stdout** only (stderr is reported on non-zero exit without polluting HTML on exit 0).
+- Child environment inherits `.env`, `WMAKE_INPUT`, `WMAKE_OUT`, `WMAKE_MODE`, plus `WMAKE_URL` and `WMAKE_SLUG` when an active doc exists.
+- Trailing `\r`/`\n` is trimmed by default (pass `trim="false"` to keep raw newlines).
+- Supports `cached="<seconds>"` (shared `.wmake-cache/` + `--offline`), `default="..."` (fallback on non-zero exit), `escape="true"`, and `strip="frontmatter"`. Disabled with `--no-exec`.
 
 ```html
-<wm-fetch src="content/resume.md" strip="frontmatter" />
-<wm-fetch src="https://example.com/robots.txt" cached="86400" default="User-agent: *" />
+<wm-fetch src="src/pages/resume.md" strip="frontmatter" />
+<wm-fetch src="https://api.github.com/repos/org/repo/releases/latest"
+  headers="Accept: application/vnd.github+json; Authorization: Bearer <wm-getenv key='GITHUB_TOKEN' default='' />"
+  cached="3600" />
+<wm-exec cmd="git rev-parse --short HEAD" />
+<wm-exec cmd="jq -r '.version' package.json" cached="3600" default="dev" />
 ```
 
 ## Scoped Styles and Scripts (`<style>` and `<script>`)
@@ -315,7 +339,7 @@ Execution order during `wmake build`:
 5. Stale files and empty directories in `out/` are pruned.
 6. `npm run wmake:post` (if defined), skipped with `--no-npm`.
 
-Both npm hooks receive `WMAKE_INPUT` (absolute project root), `WMAKE_OUT` (absolute output dir), `WMAKE_MODE` (`"build"` or `"serve"`), and `.env` keys not already set in the OS environment. Emit compiled bundles straight into `$WMAKE_OUT/static/` so they stay out of `static/` and do not trigger `wmake serve` rebuild loops.
+Both npm hooks receive `WMAKE_INPUT` (absolute project root), `WMAKE_OUT` (absolute output dir), `WMAKE_MODE` (`"build"` or `"serve"`), and `.env` keys not already set in the OS environment. Emit compiled bundles straight into `$WMAKE_OUT/` (e.g. `$WMAKE_OUT/app.css`, `$WMAKE_OUT/app.js`) so they stay out of `static/` and do not trigger `wmake serve` rebuild loops. For production HTML/CSS/JS minification, run your preferred minifier (e.g. `html-minifier-terser` or `esbuild`/`lightningcss`) in `wmake:post` when `WMAKE_MODE=build`.
 
 ## Agent Validation Workflow
 

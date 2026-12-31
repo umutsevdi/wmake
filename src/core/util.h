@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -110,5 +111,9 @@ void append_escaped(std::string& out, std::string_view text, EscapeMode mode);
 
 [[nodiscard]] std::optional<std::filesystem::path> resolve_safe_path(
     const std::filesystem::path& canonical_root, std::string_view raw_rel);
+
+[[nodiscard]] std::optional<std::filesystem::path> resolve_allowed_path(
+    const std::filesystem::path& canonical_root, std::string_view raw_rel,
+    std::span<const std::filesystem::path> extra_roots = { });
 
 } // namespace wm

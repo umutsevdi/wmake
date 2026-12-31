@@ -1,4 +1,5 @@
 #include "core/util.h"
+#include "engine/engine_internal.h"
 #include "site/pipeline.h"
 #include "wmake.h"
 
@@ -24,10 +25,11 @@ std::expected<void, std::string> BuildContext::wait_stage(ThreadPool& pool)
 
 void BuildContext::enqueue_render_write(ThreadPool& pool,
     const std::string& template_source, std::filesystem::path dst,
-    RenderContext ctx, std::string note)
+    RenderContext ctx, std::string note, MarkdownDoc* title_target)
 {
     pool.enqueue([&template_source, dst = std::move(dst), ctx = std::move(ctx),
-                     &diag = this->diag, note = std::move(note)]() mutable {
+                     &diag = this->diag, note = std::move(note),
+                     title_target]() mutable {
         std::vector<std::string> local_warnings;
         ctx.warnings  = &local_warnings;
         auto rendered = render_html_template(template_source, ctx);
@@ -36,6 +38,16 @@ void BuildContext::enqueue_render_write(ThreadPool& pool,
             diag.record_error(std::move(rendered.error()) + note);
             return;
         }
+        if (title_target != nullptr && ctx.escape_mode == ESCAPE_HTML) {
+            const auto tit = title_target->meta.find("title");
+            if (tit == title_target->meta.end() || tit->second.empty()) {
+                if (auto extracted = extract_html_title(*rendered);
+                    extracted.has_value()) {
+                    title_target->meta.insert_or_assign(
+                        "title", std::move(*extracted));
+                }
+            }
+        }
         if (auto res = write_file(dst, *rendered); !res) {
             diag.record_error(std::move(res.error()));
         }
@@ -43,11 +55,11 @@ void BuildContext::enqueue_render_write(ThreadPool& pool,
 }
 
 void BuildContext::render_page_batch(ThreadPool& pool,
-    const std::vector<PageFile>& pages,
-    const std::vector<MarkdownDoc>& active_docs, RenderPhase phase)
+    std::vector<PageFile>& pages, const std::vector<MarkdownDoc>& active_docs,
+    RenderPhase phase)
 {
-    for (const PageFile& page : pages) {
-        const MarkdownDoc* active
+    for (PageFile& page : pages) {
+        MarkdownDoc* active
             = page.page_meta.url.empty() ? nullptr : &page.page_meta;
         const RenderContext rctx {
             .docs        = active_docs,
@@ -62,9 +74,12 @@ void BuildContext::render_page_batch(ThreadPool& pool,
             .emitted     = &emitted,
             .phase       = phase,
             .offline     = options.offline,
+            .allow_exec  = options.allow_exec,
+            .exec_env    = &hook_env,
+            .extra_roots = &canonical_extra_roots,
         };
-        enqueue_render_write(
-            pool, page.contents, options.output_dir / page.out_rel, rctx);
+        enqueue_render_write(pool, page.contents,
+            options.output_dir / page.out_rel, rctx, { }, active);
     }
 }
 

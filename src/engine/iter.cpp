@@ -13,6 +13,7 @@
 #include <format>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -57,6 +58,11 @@ std::expected<void, std::string> TemplateVm::finish_iter_split(TSNode node,
         "wm-iter", "limit", 0, std::size_t { 1000000 }, 0);
     if (!limit_res) {
         return std::unexpected(limit_res.error());
+    }
+    const auto require_res = validate_uint_attr(info.open_tag, source, loc,
+        "wm-iter", "require", 0, std::size_t { 1000000 }, 0);
+    if (!require_res) {
+        return std::unexpected(require_res.error());
     }
 
     const auto key_val = resolved.find("key");
@@ -142,6 +148,14 @@ std::expected<void, std::string> TemplateVm::finish_iter_split(TSNode node,
             });
     }
 
+    if (*require_res > 0 && items.size() < *require_res) {
+        return std::unexpected(format_error(loc, info.open_tag, source,
+            std::format("<wm-iter type=\"split\"> matched {} item{}, but "
+                        "require=\"{}\" was specified.",
+                items.size(), items.size() == 1 ? "" : "s", *require_res),
+            "Check the metadata key or lower require=\"...\"."));
+    }
+
     if (*limit_res > 0 && items.size() > *limit_res) {
         items.resize(*limit_res);
     }
@@ -182,6 +196,11 @@ std::expected<void, std::string> TemplateVm::finish_iter_json(TSNode node,
     if (!limit_res) {
         return std::unexpected(limit_res.error());
     }
+    const auto require_res = validate_uint_attr(info.open_tag, source, loc,
+        "wm-iter", "require", 0, std::size_t { 1000000 }, 0);
+    if (!require_res) {
+        return std::unexpected(require_res.error());
+    }
     const auto cached_res = validate_uint_attr(info.open_tag, source, loc,
         "wm-iter", "cached", 0, std::size_t { 315360000 }, 0);
     if (!cached_res) {
@@ -214,8 +233,26 @@ std::expected<void, std::string> TemplateVm::finish_iter_json(TSNode node,
 
     const auto src_val = resolved.find("src");
     if (src_val.has_value() && !src_val->empty()) {
+        HttpHeaders headers;
+        if (const auto hval = resolved.find("headers");
+            hval.has_value() && !hval->empty()) {
+            auto parsed_h = parse_http_headers(*hval);
+            if (!parsed_h) {
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    std::format("<wm-iter type=\"json\"> {}", parsed_h.error()),
+                    "Pass semicolon-separated 'Name: Value' pairs, e.g. "
+                    "headers=\"Accept: application/vnd.github+json\"."));
+            }
+            headers = std::move(*parsed_h);
+        }
+        const std::span<const std::filesystem::path> extra_roots
+            = m_ctx.extra_roots != nullptr
+            ? std::span<const std::filesystem::path>(*m_ctx.extra_roots)
+            : std::span<const std::filesystem::path> { };
+
         auto fetched = load_resource_text(*src_val, m_ctx.input_dir, loc,
-            info.open_tag, source, "wm-iter", *cached_res, m_ctx.offline);
+            info.open_tag, source, "wm-iter", *cached_res, m_ctx.offline,
+            headers, extra_roots);
         if (!fetched) {
             if (fetched.error().contains("escapes the site root directory")) {
                 return std::unexpected(std::move(fetched.error()));
@@ -252,6 +289,13 @@ std::expected<void, std::string> TemplateVm::finish_iter_json(TSNode node,
     if (key_val.has_value() && !key_val->empty()) {
         target_val = resolve_json_path(base_val, *key_val);
         if (target_val == nullptr || target_val->kind == JsonValue::JSON_NULL) {
+            if (*require_res > 0) {
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    std::format("<wm-iter type=\"json\"> key '{}' is missing "
+                                "or null, but require=\"{}\" was specified.",
+                        *key_val, *require_res),
+                    "Check the JSON source or lower require=\"...\"."));
+            }
             return { };
         }
         if (target_val->kind != JsonValue::JSON_ARRAY) {
@@ -369,6 +413,14 @@ std::expected<void, std::string> TemplateVm::finish_iter_json(TSNode node,
             });
     }
 
+    if (*require_res > 0 && items.size() < *require_res) {
+        return std::unexpected(format_error(loc, info.open_tag, source,
+            std::format("<wm-iter type=\"json\"> matched {} item{}, but "
+                        "require=\"{}\" was specified.",
+                items.size(), items.size() == 1 ? "" : "s", *require_res),
+            "Check the JSON data, filter, or lower require=\"...\"."));
+    }
+
     if (*limit_res > 0 && items.size() > *limit_res) {
         items.resize(*limit_res);
     }
@@ -414,6 +466,11 @@ std::expected<void, std::string> TemplateVm::finish_iter_files(TSNode node,
         "wm-iter", "limit", 0, std::size_t { 1000000 }, 0);
     if (!limit_res) {
         return std::unexpected(limit_res.error());
+    }
+    const auto require_res = validate_uint_attr(info.open_tag, source, loc,
+        "wm-iter", "require", 0, std::size_t { 1000000 }, 0);
+    if (!require_res) {
+        return std::unexpected(require_res.error());
     }
     const auto per_page_res = validate_uint_attr(info.open_tag, source, loc,
         "wm-iter", "paginate", 1, std::size_t { 1000000 }, 0);
@@ -484,6 +541,18 @@ std::expected<void, std::string> TemplateVm::finish_iter_files(TSNode node,
             = select_iter_docs(m_ctx.docs, m_scopes[base_scope_id].current_dir,
                 info.open_tag, source, filter, { }, src_override, &loc,
                 m_ctx.warnings, false, m_ctx.phase, missing_mode);
+        if (*require_res > 0) {
+            const auto all_groups = group_iter_docs(
+                docs_matched, *group_val, sep, sort_attr, *limit_res, { }, 0);
+            if (all_groups.size() < *require_res) {
+                return std::unexpected(format_error(loc, info.open_tag, source,
+                    std::format("<wm-iter group=\"{}\"> matched {} group{}, "
+                                "but require=\"{}\" was specified.",
+                        *group_val, all_groups.size(),
+                        all_groups.size() == 1 ? "" : "s", *require_res),
+                    "Check the collection, filter, or lower require=\"...\"."));
+            }
+        }
         const auto groups = group_iter_docs(docs_matched, *group_val, sep,
             sort_attr, *limit_res, m_ctx.pagination, *per_page_res);
         if (groups.empty() && m_ctx.warnings != nullptr) {
@@ -510,6 +579,21 @@ std::expected<void, std::string> TemplateVm::finish_iter_files(TSNode node,
                 '\0', escape_mode, child_scope));
         }
         return { };
+    }
+
+    if (*require_res > 0) {
+        const auto all_matched
+            = select_iter_docs(m_ctx.docs, m_scopes[base_scope_id].current_dir,
+                info.open_tag, source, filter, { }, src_override, nullptr,
+                nullptr, true, m_ctx.phase, missing_mode);
+        if (all_matched.size() < *require_res) {
+            return std::unexpected(format_error(loc, info.open_tag, source,
+                std::format("<wm-iter> matched {} item{}, but require=\"{}\" "
+                            "was specified.",
+                    all_matched.size(), all_matched.size() == 1 ? "" : "s",
+                    *require_res),
+                "Check src, accept, where filter, or lower require=\"...\"."));
+        }
     }
 
     const auto matched
@@ -575,7 +659,7 @@ std::expected<void, std::string> TemplateVm::handle_iter(
             ITER_FILE_ATTRS,
             "Allowed attributes for <wm-iter>: type, src, depth, "
             "accept, ignore, where, cond, value, group, sep, sort, missing, "
-            "limit, paginate (use type=\"split\" or type=\"json\" "
+            "limit, paginate, require (use type=\"split\" or type=\"json\" "
             "for key).");
         !res) {
         return res;

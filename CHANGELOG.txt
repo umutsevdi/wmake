@@ -7,10 +7,10 @@ ISSUES & SUPPORT: <https://github.com/umutsevdi/wmake/issues>
 
 CHANGELOG
 -------------------------------------------------------------------------------
-0.2.0 - 2026-12-31
+0.2.0 - 2027-01-01
 -------------------------------------------------------------------------------
 - Added build-time syntax highlighting for 26 languages.
-- Added scoping for stylesheets and scripts. Scripts follow astraJS syntax ( `<script scoped>`, `<script inline>`,`<script lang="ts">`.
+- Added scoping for stylesheets and scripts. Scripts follow astroJS syntax.
 - Introduced `wm-emit`, which allows file generation within loops.
 - Added filters and conditions to `wm-iter`. Introduced type based iteration.
 - Added date formatting via `<wm-meta key="..." format="..." />`.
@@ -23,9 +23,19 @@ zero-match warnings with resolved paths, and default `accept="*.html"` during
 the `[post]` phase so feeds no longer come out silently empty.
 - Expanded capabilities of `<wm-if>`.
 - Added `<wm-fetch strip="frontmatter">`, per-URL response caching via
-`cached="<seconds>"`.
+`cached="<seconds>"`, and `--offline` mode for cached builds.
+- Added build-time script checks warning on TypeScript syntax in bare `<script>`
+blocks (suggesting `lang="ts"`) and invalid inline JavaScript syntax.
+- Added `wmake skill` to print the bundled agent skill (`SKILL.md`) to stdout.
+- `-o` now defaults to `<input>/out` when `-i` is provided, and `wmake serve`
+now serves custom `404.html` pages on missing routes.
 - Updated starter `base.html` templates with `canonical`, Open Graph (`og:*`),
 and Twitter Card meta tags, formatted post dates, and RFC 822 RSS `<pubDate>`.
+- Added `<wm-exec cmd="..." />` for build-time shell command execution.
+- Changed `static/` to copy verbatim to `out/` root (instead of `out/static/`).
+- Added custom HTTP `headers="..."` on `<wm-fetch>`.
+- Added `<wm-iter ... require="N">` to fail the build loudly when fewer than
+`N` items match across `files`, `group`, `split`, and `json` modes.
 
 -------------------------------------------------------------------------------
 0.1.0 - 2026-12-28

@@ -6,10 +6,9 @@ import { build } from "esbuild";
 
 const run = promisify(execFile);
 const outDir = process.env.WMAKE_OUT || "out";
-const staticOut = path.join(outDir, "static");
 const minify = process.env.WMAKE_MODE !== "serve";
 
-await mkdir(staticOut, { recursive: true });
+await mkdir(outDir, { recursive: true });
 
 const twBin = path.join(
     "node_modules",
@@ -20,7 +19,7 @@ const twBin = path.join(
 await Promise.all([
     build({
         entryPoints: ["src/main.ts"],
-        outfile: path.join(staticOut, "app.js"),
+        outfile: path.join(outDir, "app.js"),
         bundle: true,
         format: "esm",
         target: "es2022",
@@ -32,7 +31,7 @@ await Promise.all([
             "-i",
             "src/styles.css",
             "-o",
-            path.join(staticOut, "app.css"),
+            path.join(outDir, "app.css"),
             ...(minify ? ["--minify"] : []),
         ],
         { shell: process.platform === "win32" },
