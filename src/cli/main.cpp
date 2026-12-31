@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <format>
+#include <print>
 #include <stop_token>
 #include <string>
 #include <thread>
@@ -108,7 +109,15 @@ int main(int argc, char** argv)
     init_cmd->add_flag(
         "-y,--yes", non_interactive, "Skip interactive wizard and use flags");
 
+    auto* skill_cmd = app.add_subcommand(
+        "skill", "Print the embedded agent skill (SKILL.md) to stdout");
+
     CLI11_PARSE(app, argc, argv);
+
+    if (skill_cmd->parsed()) {
+        std::print("{}", wm::embedded_skill());
+        return EXIT_SUCCESS;
+    }
 
     if (init_cmd->parsed()) {
         if (!non_interactive && wm::is_interactive_tty()) {

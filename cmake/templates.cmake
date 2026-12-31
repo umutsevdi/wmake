@@ -45,7 +45,22 @@ foreach(WM_TMPL_DIR ${WM_TEMPLATE_DIRS})
     math(EXPR WM_TMPL_IDX "${WM_TMPL_IDX} + 1")
 endforeach()
 
-string(APPEND WM_EMBED_CODE "inline constexpr std::array<TemplateEntry, ${WM_TMPL_IDX}> ALL_TEMPLATES = {\n${WM_TEMPLATE_ENTRIES}};\n\n} // namespace wm::embedded\n")
+string(APPEND WM_EMBED_CODE "inline constexpr std::array<TemplateEntry, ${WM_TMPL_IDX}> ALL_TEMPLATES = {\n${WM_TEMPLATE_ENTRIES}};\n\n")
+
+set(WM_SKILL_FILE "${CMAKE_CURRENT_SOURCE_DIR}/skills/wmake/SKILL.md")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${WM_SKILL_FILE}")
+file(READ "${WM_SKILL_FILE}" WM_SKILL_HEX HEX)
+string(LENGTH "${WM_SKILL_HEX}" WM_SKILL_HEX_LEN)
+math(EXPR WM_SKILL_BYTE_LEN "${WM_SKILL_HEX_LEN} / 2")
+if(WM_SKILL_BYTE_LEN GREATER 0)
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "static_cast<char>(0x\\1)," WM_SKILL_BYTES "${WM_SKILL_HEX}")
+    string(APPEND WM_EMBED_CODE "inline constexpr std::array<char, ${WM_SKILL_BYTE_LEN}> SKILL_DATA = { ${WM_SKILL_BYTES} };\n")
+    string(APPEND WM_EMBED_CODE "inline constexpr std::string_view EMBEDDED_SKILL(SKILL_DATA.data(), SKILL_DATA.size());\n\n")
+else()
+    string(APPEND WM_EMBED_CODE "inline constexpr std::string_view EMBEDDED_SKILL {};\n\n")
+endif()
+
+string(APPEND WM_EMBED_CODE "} // namespace wm::embedded\n")
 
 set(WM_WRITE_EMBED TRUE)
 if(EXISTS "${WM_TEMPLATES_HEADER}")

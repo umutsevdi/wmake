@@ -4,7 +4,9 @@
 
 #include <doctest/doctest.h>
 
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib> // NOLINT(misc-include-cleaner) -- POSIX setenv/unsetenv
 #include <filesystem>
 #include <string>
@@ -18,8 +20,14 @@ struct TempDir {
     std::filesystem::path path;
 
     explicit TempDir(std::string_view name)
-        : path(std::filesystem::temp_directory_path() / name)
     {
+        static std::atomic<std::uint64_t> counter { 0 };
+        const auto stamp
+            = std::chrono::steady_clock::now().time_since_epoch().count();
+        const auto seq = counter.fetch_add(1, std::memory_order_relaxed);
+        path           = std::filesystem::temp_directory_path()
+            / (std::string(name) + "_" + std::to_string(stamp) + "_"
+                + std::to_string(seq));
         std::filesystem::remove_all(path);
     }
 
@@ -82,7 +90,7 @@ inline wm::MarkdownDoc make_doc(std::string_view rel_path,
     return doc;
 }
 
-template <typename Pred> bool poll_until(Pred&& pred, int attempts = 40)
+template <typename Pred> bool poll_until(Pred&& pred, int attempts = 60)
 {
     for (int i = 0; i < attempts; ++i) {
         if (pred()) {

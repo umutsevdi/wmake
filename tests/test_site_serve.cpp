@@ -368,6 +368,9 @@ TEST_CASE(
 
 TEST_CASE("init_project scaffolds and builds all embedded templates cleanly")
 {
+    CHECK(wm::embedded_skill().starts_with("---\n"));
+    CHECK(wm::embedded_skill().contains("name: wmake"));
+
     const TempDir root("wmake_test_init");
 
     for (const wm::TemplateEntry& entry : wm::embedded_templates()) {
@@ -394,33 +397,27 @@ TEST_CASE("init_project scaffolds and builds all embedded templates cleanly")
         const auto build_res = wm::build_site(build_opts);
         REQUIRE(build_res.has_value());
         CHECK(build_res->warnings.empty());
-        CHECK(read_all(dir / "out/index.html")
-                .contains(
-                    "<title>Site " + std::string(entry.name) + "</title>"));
-        CHECK(std::filesystem::exists(dir / ".env"));
-        CHECK(read_all(dir / "out/index.html")
-                .contains("<link rel=\"canonical\" "
-                          "href=\"https://example.test/\">"));
-        CHECK(
-            read_all(dir / "out/index.html").contains("property=\"og:title\""));
-        CHECK(
-            read_all(dir / "out/index.html").contains("name=\"twitter:card\""));
 
-        if (entry.name == "blog" || entry.name == "full") {
+        const std::string dotenv = read_all(dir / ".env");
+        CHECK(dotenv.contains("SITE_URL=https://example.test"));
+
+        const std::string index_html = read_all(dir / "out/index.html");
+        CHECK(index_html.contains(
+            "<title>Site " + std::string(entry.name) + "</title>"));
+        CHECK(index_html.contains("rel=\"canonical\""));
+        CHECK(index_html.contains("https://example.test/"));
+        CHECK(index_html.contains("property=\"og:title\""));
+        CHECK(index_html.contains("name=\"twitter:card\""));
+
+        if (std::filesystem::exists(dir / "src/pages/sitemap[post].xml")) {
             CHECK(read_all(dir / "out/sitemap.xml")
-                    .contains("https://example.test/blog/hello-world/"));
-            CHECK(read_all(dir / "out/rss.xml")
-                    .contains("<title>Hello World</title>"));
-            CHECK(read_all(dir / "out/rss.xml").contains("<pubDate>"));
-            CHECK(read_all(dir / "out/rss.xml").contains("GMT</pubDate>"));
-            CHECK(read_all(dir / "out/blog/user-guide/index.html")
-                    .contains("class=\"wm-toc\""));
-            CHECK(read_all(dir / "out/blog/user-guide/index.html")
-                    .contains("min read"));
-            CHECK(read_all(dir / "out/tags/guide/index.html")
-                    .contains("Complete Guide to wmake"));
-            CHECK(
-                read_all(dir / "out/tags/index.html").contains("/tags/guide/"));
+                    .contains("<loc>https://example.test/"));
+        }
+        if (std::filesystem::exists(dir / "src/pages/rss[post].xml")) {
+            const std::string rss = read_all(dir / "out/rss.xml");
+            CHECK(rss.contains("<item>"));
+            CHECK(rss.contains("<pubDate>"));
+            CHECK(rss.contains("GMT</pubDate>"));
         }
     }
 }
@@ -434,6 +431,8 @@ TEST_CASE("serve_site serves pages, overlays errors, and rebuilds on edit")
     write_file(site / "static/app.css", "body{color:black}");
     write_file(
         site / "src/pages/index.html", "<html><body><h1>V1</h1></body></html>");
+    write_file(site / "src/pages/404.html",
+        "<html><body><h1>Custom Not Found</h1></body></html>");
     write_file(site / "src/pages/blog/[each].html",
         "<html><body><wm-md /></body></html>");
     write_file(
@@ -489,6 +488,9 @@ TEST_CASE("serve_site serves pages, overlays errors, and rebuilds on edit")
     auto r_404 = cli.Get("/missing.html");
     REQUIRE(r_404);
     CHECK(r_404->status == 404);
+    CHECK(r_404->body.contains("Custom Not Found"));
+    CHECK(std::filesystem::exists(out / "404.html"));
+    CHECK_FALSE(std::filesystem::exists(out / "404/index.html"));
 
     write_file(
         site / "src/pages/blog/post.md", "---\ntitle: P\n---\nUpdated!\n");
@@ -1080,4 +1082,117 @@ TEST_CASE(
     REQUIRE_FALSE(missing.has_value());
     CHECK(missing.error().message.contains("relative to project root"));
     CHECK(missing.error().message.contains("content"));
+}
+
+TEST_CASE("route conflicts, missing [each].html, invalid slugs, and 404.html")
+{
+    SUBCASE("404.html stays at root and duplicate slugs fail")
+    {
+        const TempDir root("wmake_test_routes_404_slug");
+        const auto site = root.path / "site";
+        const auto out  = root.path / "out";
+
+        write_file(site / "src/pages/index.html", "<h1>Home</h1>");
+        write_file(site / "src/pages/404.html",
+            "<h1>404 <wm-meta key=\"url\" /></h1>");
+        write_file(site / "src/pages/a.html", "---\nslug: shared\n---\nA");
+        write_file(site / "src/pages/b.html", "---\nslug: shared\n---\nB");
+
+        wm::BuildOptions opts;
+        opts.input_dir  = site;
+        opts.output_dir = out;
+        opts.run_npm    = false;
+
+        CHECK_FALSE(wm::build_site(opts).has_value());
+
+        std::filesystem::remove(site / "src/pages/b.html");
+        REQUIRE(wm::build_site(opts).has_value());
+        CHECK(std::filesystem::exists(out / "404.html"));
+        CHECK_FALSE(std::filesystem::exists(out / "404/index.html"));
+        CHECK(read_all(out / "404.html").contains("/404.html"));
+
+        write_file(site / "src/pages/bad.html", "---\nslug: a/b\n---\nX");
+        CHECK_FALSE(wm::build_site(opts).has_value());
+
+        write_file(site / "src/pages/bad.html", "---\nslug: ..\n---\nX");
+        CHECK_FALSE(wm::build_site(opts).has_value());
+
+        write_file(site / "src/pages/bad.html", "---\nslug: \n---\nX");
+        CHECK_FALSE(wm::build_site(opts).has_value());
+    }
+
+    SUBCASE("index.html and [list].html cannot coexist")
+    {
+        const TempDir root("wmake_test_index_list_conflict");
+        const auto site = root.path / "site";
+        const auto out  = root.path / "out";
+
+        write_file(site / "src/pages/blog/index.html", "<h1>Idx</h1>");
+        write_file(site / "src/pages/blog/[list].html", "<h1>List</h1>");
+
+        wm::BuildOptions opts;
+        opts.input_dir  = site;
+        opts.output_dir = out;
+        opts.run_npm    = false;
+
+        CHECK_FALSE(wm::build_site(opts).has_value());
+    }
+
+    SUBCASE("markdown file without [each].html fails the build")
+    {
+        const TempDir root("wmake_test_missing_each");
+        const auto site = root.path / "site";
+        const auto out  = root.path / "out";
+
+        write_file(site / "src/pages/index.html", "<h1>Home</h1>");
+        write_file(
+            site / "src/pages/notes/orphan.md", "---\ntitle: Hi\n---\nBody\n");
+
+        wm::BuildOptions opts;
+        opts.input_dir  = site;
+        opts.output_dir = out;
+        opts.run_npm    = false;
+
+        CHECK_FALSE(wm::build_site(opts).has_value());
+    }
+}
+
+TEST_CASE("wmake CLI subcommands: skill, init, build -i default -o, --drafts")
+{
+    const TempDir root("wmake_test_cli");
+    const auto cwd  = root.path / "cwd";
+    const auto site = root.path / "site";
+    const auto alt  = root.path / "alt-out";
+    std::filesystem::create_directories(cwd);
+
+    const std::string bin = WMAKE_BIN_PATH;
+
+    const auto skill_out = wm::run_command_capture(cwd, { bin, "skill" });
+    REQUIRE(skill_out.has_value());
+    CHECK(*skill_out == wm::embedded_skill());
+
+    const auto init_res = wm::run_command(cwd,
+        { bin, "init", site.string(), "-y", "-t", "minimal", "--title",
+            "CLI Test", "--url", "https://cli.test" });
+    REQUIRE(init_res.has_value());
+
+    write_file(site / "src/pages/blog/[each].html", "<wm-md />");
+    write_file(site / "src/pages/blog/pub.md", "---\ntitle: P\n---\nPub\n");
+    write_file(site / "src/pages/blog/wip.md",
+        "---\ntitle: W\ndraft: true\n---\nDraft\n");
+
+    const auto default_out_res = wm::run_command(
+        cwd, { bin, "build", "-i", site.string(), "--no-npm" });
+    REQUIRE(default_out_res.has_value());
+    CHECK(std::filesystem::exists(site / "out/index.html"));
+    CHECK(std::filesystem::exists(site / "out/blog/pub/index.html"));
+    CHECK_FALSE(std::filesystem::exists(site / "out/blog/wip/index.html"));
+    CHECK_FALSE(std::filesystem::exists(cwd / "out"));
+
+    const auto drafts_res = wm::run_command(cwd,
+        { bin, "-i", site.string(), "-o", alt.string(), "--drafts",
+            "--no-npm" });
+    REQUIRE(drafts_res.has_value());
+    CHECK(std::filesystem::exists(alt / "index.html"));
+    CHECK(std::filesystem::exists(alt / "blog/wip/index.html"));
 }

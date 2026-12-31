@@ -76,6 +76,8 @@ std::span<const TemplateEntry> embedded_templates() noexcept
     return embedded::ALL_TEMPLATES;
 }
 
+std::string_view embedded_skill() noexcept { return embedded::EMBEDDED_SKILL; }
+
 std::expected<InitResult, std::string> init_project(const InitOptions& options)
 {
     const TemplateEntry* tmpl = find_template(options.tmpl);

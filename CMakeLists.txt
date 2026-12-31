@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 project(
     wmake
-    VERSION 0.2.0
+    VERSION 0.2.1
     LANGUAGES C CXX
 )
 
@@ -121,6 +121,13 @@ if(BUILD_TESTING)
             $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic>
             $<$<CXX_COMPILER_ID:MSVC>:/W4 /utf-8>
     )
+
+    target_compile_definitions(wmake_tests
+        PRIVATE
+            WMAKE_BIN_PATH="$<TARGET_FILE:wmake>"
+    )
+
+    add_dependencies(wmake_tests wmake)
 
     target_link_libraries(wmake_tests
         PRIVATE

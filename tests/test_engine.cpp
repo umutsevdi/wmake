@@ -5,6 +5,8 @@
 #include <httplib.h>
 
 #include <atomic>
+#include <chrono>
+#include <cstddef>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -596,6 +598,35 @@ TEST_CASE("wm-iter type=\"json\" iterates local files, nested arrays, and "
     REQUIRE_FALSE(escape_err.has_value());
     CHECK(escape_err.error().contains("escapes the site root"));
 
+    write_file(site / "data/edge.json",
+        R"([
+          {"txt": "a\"b\\c\n\u0041", "num": -12.5, "flag": true, "empty": null},
+          {"txt": "plain", "num": 0, "flag": false}
+        ])");
+    const auto edge = wm::render_html_template(
+        "<wm-iter type=\"json\" src=\"data/edge.json\">"
+        "<wm-meta key=\"txt\" raw=\"true\" />|<wm-meta key=\"num\" />|"
+        "<wm-meta key=\"flag\" />|<wm-meta key=\"empty\" default=\"nil\" />;"
+        "</wm-iter>",
+        ctx);
+    REQUIRE(edge.has_value());
+    CHECK(*edge == "a\"b\\c\nA|-12.5|true|nil;plain|0|false|nil;");
+
+    write_file(site / "data/bad.json", "{ broken");
+    CHECK_FALSE(wm::render_html_template(
+        "<wm-iter type=\"json\" src=\"data/bad.json\">x</wm-iter>", ctx)
+            .has_value());
+
+    write_file(site / "data/obj.json", R"({"not_array": 123})");
+    CHECK_FALSE(wm::render_html_template(
+        "<wm-iter type=\"json\" src=\"data/obj.json\">x</wm-iter>", ctx)
+            .has_value());
+    CHECK_FALSE(wm::render_html_template(
+        "<wm-iter type=\"json\" src=\"data/obj.json\" key=\"not_array\">x"
+        "</wm-iter>",
+        ctx)
+            .has_value());
+
     srv.stop();
     srv_thread.join();
 }
@@ -816,6 +847,153 @@ TEST_CASE("date format, negated conds, missing warnings, escaped quotes, "
         REQUIRE_FALSE(off_err.has_value());
         CHECK(off_err.error().contains("Offline mode"));
         return;
+    }
+
+    SUBCASE("plain script warns on TypeScript syntax or invalid JS")
+    {
+        std::vector<std::string> warnings;
+        const wm::RenderContext ctx { docs, comps, ".", nullptr, &warnings,
+            wm::ESCAPE_HTML, "src/pages/index.html", site };
+
+        const auto ts_bare = wm::render_html_template(
+            "<html><body>\n"
+            "<script>\n"
+            "function randomChar(): string { return 'x'; }\n"
+            "</script>\n"
+            "</body></html>",
+            ctx);
+        REQUIRE(ts_bare.has_value());
+        REQUIRE(warnings.size() == 1);
+        CHECK(warnings[0].contains("src/pages/index.html:3:"));
+        CHECK(warnings[0].contains("lang=\"ts\""));
+
+        warnings.clear();
+        const auto ts_ok = wm::render_html_template(
+            "<html><body>\n"
+            "<script lang=\"ts\">\n"
+            "function randomChar(): string { return 'x'; }\n"
+            "</script>\n"
+            "<script type=\"application/ld+json\">{\"@type\":\"WebSite\"}</"
+            "script>\n"
+            "</body></html>",
+            ctx);
+        REQUIRE(ts_ok.has_value());
+        CHECK(warnings.empty());
+
+        const auto js_bad = wm::render_html_template(
+            "<html><body><script>const broken = (((;</script></body></html>",
+            ctx);
+        REQUIRE(js_bad.has_value());
+        REQUIRE(warnings.size() == 1);
+        CHECK(warnings[0].contains("JavaScript syntax error"));
+    }
+
+    SUBCASE("style inline, svg style, module script, and emit path bounds")
+    {
+        wm::EmittedCollector emitted;
+        wm::RenderContext ctx { docs, comps, "blog", nullptr, nullptr,
+            wm::ESCAPE_HTML, "src/pages/blog/index.html", site };
+        ctx.emitted = &emitted;
+
+        const auto asset_res = wm::render_html_template(
+            "<html><head></head><body>"
+            "<style inline>.in { color: red; }</style>"
+            "<svg><style>.s { fill: blue; }</style></svg>"
+            "<script type=\"module\">import { x } from './m.js'; "
+            "console.log(x);</script>"
+            "<wm-emit path=\"/abs/out.txt\">ok</wm-emit>"
+            "</body></html>",
+            ctx);
+        REQUIRE(asset_res.has_value());
+        CHECK(asset_res->contains("<style>.in { color: red; }</style>"));
+        CHECK(asset_res->contains(
+            "<svg><style>.s { fill: blue; }</style></svg>"));
+        CHECK(asset_res->contains(
+            "<script type=\"module\">import { x } from './m.js';"));
+        CHECK_FALSE(asset_res->contains("(() => {"));
+        REQUIRE(emitted.files.size() == 1);
+        CHECK(emitted.files[0].out_rel.generic_string() == "abs/out.txt");
+        CHECK(emitted.files[0].content == "ok");
+
+        CHECK_FALSE(wm::render_html_template(
+            "<wm-emit path=\"../escape.txt\">nope</wm-emit>", ctx)
+                .has_value());
+    }
+
+    srv.stop();
+    srv_thread.join();
+}
+
+TEST_CASE("fetch_url_cached handles TTL expiry, offline stale hits, and "
+          "concurrent deduplication")
+{
+    const TempDir root("wmake_test_fetch_cache");
+    const auto cache_dir = root.path / ".wmake-cache";
+
+    std::atomic<int> hits { 0 };
+    std::atomic<int> slow_hits { 0 };
+    httplib::Server srv;
+    srv.Get("/ttl.txt", [&](const httplib::Request&, httplib::Response& res) {
+        const int n = ++hits;
+        res.set_content("v" + std::to_string(n), "text/plain");
+    });
+    srv.Get("/slow.txt", [&](const httplib::Request&, httplib::Response& res) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        const int n = ++slow_hits;
+        res.set_content("shared-" + std::to_string(n), "text/plain");
+    });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    REQUIRE(port > 0);
+    std::jthread srv_thread([&] { srv.listen_after_bind(); });
+
+    const std::string ttl_url
+        = "http://127.0.0.1:" + std::to_string(port) + "/ttl.txt";
+    const auto r1 = wm::fetch_url_cached(ttl_url, cache_dir, 60, false);
+    REQUIRE(r1.has_value());
+    CHECK(*r1 == "v1");
+    CHECK(hits.load() == 1);
+
+    const auto r2 = wm::fetch_url_cached(ttl_url, cache_dir, 60, false);
+    REQUIRE(r2.has_value());
+    CHECK(*r2 == "v1");
+    CHECK(hits.load() == 1);
+
+    for (const auto& entry : std::filesystem::directory_iterator(cache_dir)) {
+        if (entry.path().extension() == ".cache") {
+            const auto old_time = std::filesystem::last_write_time(entry.path())
+                - std::chrono::seconds(120);
+            std::filesystem::last_write_time(entry.path(), old_time);
+        }
+    }
+
+    const auto offline_stale
+        = wm::fetch_url_cached(ttl_url, cache_dir, 60, true);
+    REQUIRE(offline_stale.has_value());
+    CHECK(*offline_stale == "v1");
+    CHECK(hits.load() == 1);
+
+    const auto refreshed = wm::fetch_url_cached(ttl_url, cache_dir, 60, false);
+    REQUIRE(refreshed.has_value());
+    CHECK(*refreshed == "v2");
+    CHECK(hits.load() == 2);
+
+    const std::string slow_url
+        = "http://127.0.0.1:" + std::to_string(port) + "/slow.txt";
+    std::vector<std::string> results(4);
+    {
+        std::vector<std::jthread> workers;
+        for (std::size_t i = 0; i < results.size(); ++i) {
+            workers.emplace_back([&, i] {
+                auto r = wm::fetch_url_cached(slow_url, cache_dir, 60, false);
+                if (r.has_value()) {
+                    results[i] = *r;
+                }
+            });
+        }
+    }
+    CHECK(slow_hits.load() == 1);
+    for (const std::string& val : results) {
+        CHECK(val == "shared-1");
     }
 
     srv.stop();

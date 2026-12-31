@@ -274,12 +274,13 @@ std::expected<void, std::string> TemplateVm::handle_script_element(
     const std::size_t scope_slot = frame.scope_id;
     const std::uint32_t open_line
         = frame.base_line + ts_node_start_point(info.open_tag).row + 1;
-    const std::uint32_t bl
-        = frame.base_line + ts_node_end_point(info.open_tag).row;
+    const TSPoint open_end       = ts_node_end_point(info.open_tag);
+    const std::uint32_t bl       = frame.base_line + open_end.row;
+    const std::uint32_t body_col = open_end.column;
 
     auto emit_script
         = [this, stay_in_place, is_ts, is_scoped, is_module, open_str,
-              file_name, scope_id, open_line](
+              file_name, scope_id, open_line, bl, body_col](
               std::string&& body) -> std::expected<void, std::string> {
         std::string js_body = std::move(body);
         if (is_ts) {
@@ -289,6 +290,23 @@ std::expected<void, std::string> TemplateVm::handle_script_element(
                     "{}:{}:1: {}", file_name, open_line, stripped.error()));
             }
             js_body = std::move(*stripped);
+        }
+
+        if (m_ctx.warnings != nullptr) {
+            if (const auto diag = check_script_js(js_body); diag.has_value()) {
+                const std::uint32_t ln = bl + diag->line + 1;
+                const std::uint32_t col
+                    = (diag->line == 0 ? body_col : 0U) + diag->col + 1;
+                const std::string loc      = file_name.empty()
+                    ? std::format("line {}:{}", ln, col)
+                    : std::format("{}:{}:{}", file_name, ln, col);
+                const std::string_view msg = is_ts
+                    ? std::string_view(
+                          "<script lang=\"ts\"> produced invalid JavaScript "
+                          "syntax")
+                    : std::string_view(diag->message);
+                m_ctx.warnings->push_back(std::format("{}: {}", loc, msg));
+            }
         }
 
         std::string wrapped;

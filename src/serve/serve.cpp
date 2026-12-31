@@ -497,9 +497,25 @@ namespace {
                                                 status, m_options.live_reload),
                                 "text/html; charset=utf-8");
                         } else {
-                            res.status = 404;
-                            res.set_content(
-                                "404 Not Found\n", "text/plain; charset=utf-8");
+                            res.status            = 404;
+                            const auto custom_404 = resolve_output_file(
+                                m_options.build.output_dir, "/404.html");
+                            if (custom_404.has_value()) {
+                                if (auto body = read_file(*custom_404); body) {
+                                    const DevStatus status
+                                        = snapshot_dev_status_locked();
+                                    *body = inject_dev_script(std::move(*body),
+                                        m_options.live_reload, status);
+                                    res.set_content(
+                                        *body, "text/html; charset=utf-8");
+                                } else {
+                                    res.set_content("404 Not Found\n",
+                                        "text/plain; charset=utf-8");
+                                }
+                            } else {
+                                res.set_content("404 Not Found\n",
+                                    "text/plain; charset=utf-8");
+                            }
                         }
                     } else if (auto body = read_file(*file_path); !body) {
                         res.status = 500;

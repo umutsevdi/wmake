@@ -50,6 +50,12 @@ Build for production:
 wmake build
 ```
 
+Export the bundled AI coding-agent skill (`SKILL.md`):
+
+```bash
+wmake skill > path/to/skills/wmake/SKILL.md
+```
+
 For the full walkthrough and tag reference, see [the user guide](templates/blog/src/pages/blog/user-guide.md) (also included as a post in the `blog` and `full` templates).
 
 ## Building from Source

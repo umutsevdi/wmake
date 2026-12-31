@@ -436,6 +436,21 @@ void print_ok(std::string_view message);
 [[nodiscard]] std::expected<std::string, std::string> strip_typescript(
     std::string_view ts_code);
 
+enum ScriptDiagKind : std::uint8_t {
+    SCRIPT_DIAG_TS_WITHOUT_LANG,
+    SCRIPT_DIAG_SYNTAX_ERROR,
+};
+
+struct ScriptDiagnostic {
+    ScriptDiagKind kind = SCRIPT_DIAG_SYNTAX_ERROR;
+    std::uint32_t line  = 0;
+    std::uint32_t col   = 0;
+    std::string message;
+};
+
+[[nodiscard]] std::optional<ScriptDiagnostic> check_script_js(
+    std::string_view js_code);
+
 [[nodiscard]] std::expected<MarkdownDoc, std::string> load_markdown_doc(
     const std::filesystem::path& abs_path,
     const std::filesystem::path& pages_root,
@@ -454,6 +469,8 @@ void print_ok(std::string_view message);
     const ServeOptions& options, const std::stop_token& stop = { });
 
 [[nodiscard]] std::span<const TemplateEntry> embedded_templates() noexcept;
+
+[[nodiscard]] std::string_view embedded_skill() noexcept;
 
 [[nodiscard]] std::expected<InitResult, std::string> init_project(
     const InitOptions& options);

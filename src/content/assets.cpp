@@ -8,12 +8,14 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 extern "C" {
 const TSLanguage* tree_sitter_css(void);
+const TSLanguage* tree_sitter_javascript(void);
 const TSLanguage* tree_sitter_typescript(void);
 }
 
@@ -39,6 +41,18 @@ namespace {
             parser.reset(ts_parser_new());
             if (parser) {
                 ts_parser_set_language(parser.get(), tree_sitter_css());
+            }
+        }
+        return parser.get();
+    }
+
+    TSParser* js_parser()
+    {
+        thread_local TsParserPtr parser;
+        if (!parser) {
+            parser.reset(ts_parser_new());
+            if (parser) {
+                ts_parser_set_language(parser.get(), tree_sitter_javascript());
             }
         }
         return parser.get();
@@ -593,6 +607,144 @@ std::expected<std::string, std::string> strip_typescript(
         }
     }
     return out;
+}
+
+namespace {
+
+    std::optional<TSPoint> find_first_syntax_error(TSNode root)
+    {
+        std::vector<TSNode> stack;
+        stack.push_back(root);
+        while (!stack.empty()) {
+            const TSNode node = stack.back();
+            stack.pop_back();
+            if (ts_node_is_error(node) || ts_node_is_missing(node)) {
+                return ts_node_start_point(node);
+            }
+            if (!ts_node_has_error(node)) {
+                continue;
+            }
+            const std::uint32_t cc = ts_node_child_count(node);
+            for (std::uint32_t i = cc; i > 0; --i) {
+                stack.push_back(ts_node_child(node, i - 1));
+            }
+        }
+        return std::nullopt;
+    }
+
+    bool is_ts_only_node(TSNode node, std::string_view code)
+    {
+        const std::string_view t = ts_node_type(node);
+        if (t == "interface_declaration" || t == "type_alias_declaration"
+            || t == "enum_declaration" || t == "internal_module"
+            || t == "ambient_declaration" || t == "abstract_method_signature"
+            || t == "abstract_class_declaration" || t == "type_annotation"
+            || t == "opting_type_annotation" || t == "omitting_type_annotation"
+            || t == "adding_type_annotation" || t == "type_predicate_annotation"
+            || t == "asserts_annotation" || t == "type_parameters"
+            || t == "type_arguments" || t == "implements_clause"
+            || t == "accessibility_modifier" || t == "override_modifier"
+            || t == "as_expression" || t == "satisfies_expression"
+            || t == "non_null_expression" || t == "type_assertion"
+            || t == "optional_parameter") {
+            return true;
+        }
+        if ((t == "import_statement" || t == "import_specifier")
+            && has_direct_token(node, code, "type")) {
+            return true;
+        }
+        if (t == "export_statement" && is_type_only_export(node, code)) {
+            return true;
+        }
+        if (t == "public_field_definition") {
+            const std::uint32_t cc = ts_node_child_count(node);
+            for (std::uint32_t i = 0; i < cc; ++i) {
+                const TSNode ch = ts_node_child(node, i);
+                if (!ts_node_is_named(ch)) {
+                    const std::string_view tok = ts_node_text(ch, code);
+                    if (tok == "?" || tok == "!" || tok == "readonly") {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    std::optional<TSPoint> find_first_ts_only_node(
+        TSNode root, std::string_view code)
+    {
+        std::vector<TSNode> stack;
+        stack.push_back(root);
+        while (!stack.empty()) {
+            const TSNode node = stack.back();
+            stack.pop_back();
+            if (is_ts_only_node(node, code)) {
+                return ts_node_start_point(node);
+            }
+            const std::uint32_t cc = ts_node_named_child_count(node);
+            for (std::uint32_t i = cc; i > 0; --i) {
+                stack.push_back(ts_node_named_child(node, i - 1));
+            }
+        }
+        return std::nullopt;
+    }
+
+} // namespace
+
+std::optional<ScriptDiagnostic> check_script_js(std::string_view js_code)
+{
+    if (trim_ws(js_code).empty()) {
+        return std::nullopt;
+    }
+
+    TSParser* jsp = js_parser();
+    if (jsp == nullptr) {
+        return std::nullopt;
+    }
+    const TsTreePtr js_tree(ts_parser_parse_string(jsp, nullptr, js_code.data(),
+        static_cast<std::uint32_t>(js_code.size())));
+    if (!js_tree) {
+        return std::nullopt;
+    }
+
+    const TSNode js_root = ts_tree_root_node(js_tree.get());
+    if (!ts_node_has_error(js_root)) {
+        return std::nullopt;
+    }
+
+    const TSPoint err_pt
+        = find_first_syntax_error(js_root).value_or(TSPoint { 0, 0 });
+
+    if (TSParser* tsp = ts_parser(); tsp != nullptr) {
+        const TsTreePtr ts_tree(ts_parser_parse_string(tsp, nullptr,
+            js_code.data(), static_cast<std::uint32_t>(js_code.size())));
+        if (ts_tree) {
+            const TSNode ts_root = ts_tree_root_node(ts_tree.get());
+            if (!ts_node_has_error(ts_root)) {
+                if (const auto ts_pt
+                    = find_first_ts_only_node(ts_root, js_code);
+                    ts_pt.has_value()) {
+                    return ScriptDiagnostic {
+                        .kind = SCRIPT_DIAG_TS_WITHOUT_LANG,
+                        .line = ts_pt->row,
+                        .col  = ts_pt->column,
+                        .message
+                        = "<script> contains TypeScript syntax without "
+                          "lang=\"ts\" (add lang=\"ts\" to strip types at "
+                          "build time)",
+                    };
+                }
+            }
+        }
+    }
+
+    return ScriptDiagnostic {
+        .kind    = SCRIPT_DIAG_SYNTAX_ERROR,
+        .line    = err_pt.row,
+        .col     = err_pt.column,
+        .message = "<script> has a JavaScript syntax error",
+    };
 }
 
 } // namespace wm
