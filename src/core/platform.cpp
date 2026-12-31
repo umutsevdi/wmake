@@ -40,10 +40,24 @@ namespace wm {
 std::expected<std::string, std::string> read_file(
     const std::filesystem::path& path)
 {
-    std::ifstream input(path, std::ios::binary);
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
     if (!input) {
         return std::unexpected("Failed to open file: " + path.string());
     }
+    const auto end_pos = input.tellg();
+    if (end_pos >= 0) {
+        std::string contents(static_cast<std::size_t>(end_pos), '\0');
+        input.seekg(0, std::ios::beg);
+        if (!contents.empty()) {
+            input.read(contents.data(), end_pos);
+            if (!input) {
+                return std::unexpected("Failed to read file: " + path.string());
+            }
+        }
+        return contents;
+    }
+    input.clear();
+    input.seekg(0, std::ios::beg);
     std::ostringstream buffer;
     buffer << input.rdbuf();
     return buffer.str();

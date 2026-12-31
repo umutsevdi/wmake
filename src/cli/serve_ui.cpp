@@ -1,3 +1,4 @@
+#include "cli/ui.h"
 #include "wmake.h"
 
 #include <ftxui/component/component.hpp>
@@ -43,11 +44,6 @@ namespace {
         std::function<void()> trigger_rebuild;
         std::expected<void, std::string> server_result;
     };
-
-    ftxui::Element section_title(std::string_view title)
-    {
-        return ftxui::text(std::string(title)) | ftxui::bold | ftxui::dim;
-    }
 
     ftxui::Color status_color(int code) noexcept
     {
@@ -196,16 +192,9 @@ std::expected<void, std::string> run_serve_ui(const ServeOptions& options)
                 | ftxui::color(ftxui::Color::Green);
         }
 
-        auto brand = ftxui::hbox({
-            ftxui::text("w") | ftxui::dim | ftxui::underlined,
-            ftxui::text("M") | ftxui::bold | ftxui::underlined,
-            ftxui::text("ake") | ftxui::bold,
-            ftxui::text(std::format(" v{}", WMAKE_VERSION)) | ftxui::dim,
-        });
-
         ftxui::Elements sections;
         sections.push_back(ftxui::hbox({
-            std::move(brand),
+            ui_brand_header(),
             ftxui::text("  "),
             std::move(status_badge),
             ftxui::text("  "),
@@ -234,8 +223,7 @@ std::expected<void, std::string> run_serve_ui(const ServeOptions& options)
                         return false;
                     }
                     const std::string_view after = l.substr(bar + 1);
-                    const std::size_t caret      = after.find('^');
-                    return caret != std::string_view::npos
+                    return after.contains('^')
                         && after.find_first_not_of(" \t^")
                         == std::string_view::npos;
                 };
@@ -283,7 +271,7 @@ std::expected<void, std::string> run_serve_ui(const ServeOptions& options)
         }
 
         sections.push_back(ftxui::separatorEmpty());
-        sections.push_back(section_title("Requests"));
+        sections.push_back(ui_section_title("Requests"));
 
         ftxui::Elements req_rows;
         if (reqs.empty()) {

@@ -33,14 +33,21 @@ include(cmake/grammars.cmake)
 include(cmake/templates.cmake)
 
 add_library(wmake_lib STATIC
-    src/platform.cpp
-    src/thread_pool.cpp
-    src/syntax.cpp
-    src/assets.cpp
-    src/markdown.cpp
-    src/template_engine.cpp
-    src/site.cpp
-    src/serve.cpp
+    src/core/util.cpp
+    src/core/json.cpp
+    src/core/platform.cpp
+    src/core/thread_pool.cpp
+    src/content/syntax.cpp
+    src/content/assets.cpp
+    src/content/markdown.cpp
+    src/engine/html_diag.cpp
+    src/engine/query.cpp
+    src/engine/hoist.cpp
+    src/engine/vm.cpp
+    src/engine/iter.cpp
+    src/site/stages.cpp
+    src/site/site.cpp
+    src/serve/serve.cpp
     src/init.cpp
 )
 
@@ -48,6 +55,7 @@ target_include_directories(wmake_lib
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
     PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${WM_GENERATED_DIR}
 )
 
@@ -73,9 +81,13 @@ target_link_libraries(wmake_lib
 )
 
 add_executable(wmake
-    src/main.cpp
-    src/init_ui.cpp
-    src/serve_ui.cpp
+    src/cli/main.cpp
+    src/cli/init_ui.cpp
+    src/cli/serve_ui.cpp
+)
+target_include_directories(wmake
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
 target_compile_features(wmake PRIVATE cxx_std_23)
@@ -97,7 +109,9 @@ target_link_libraries(wmake
 
 if(BUILD_TESTING)
     add_executable(wmake_tests
-        tests/test_wmake.cpp
+        tests/test_core_content.cpp
+        tests/test_engine.cpp
+        tests/test_site_serve.cpp
     )
 
     target_compile_features(wmake_tests PRIVATE cxx_std_23)

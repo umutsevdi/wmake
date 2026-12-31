@@ -1,16 +1,15 @@
+#include "core/ts_util.h"
+#include "core/util.h"
 #include "wmake.h"
 
 #include <tree_sitter/api.h>
 
 #include <algorithm>
-#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <format>
-#include <memory>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 #include <vector>
 
 extern "C" {
@@ -22,17 +21,6 @@ namespace wm {
 
 namespace {
 
-    struct TsParserDeleter {
-        void operator()(TSParser* p) const noexcept { ts_parser_delete(p); }
-    };
-
-    struct TsTreeDeleter {
-        void operator()(TSTree* t) const noexcept { ts_tree_delete(t); }
-    };
-
-    using TsParserPtr = std::unique_ptr<TSParser, TsParserDeleter>;
-    using TsTreePtr   = std::unique_ptr<TSTree, TsTreeDeleter>;
-
     struct TextEdit {
         std::uint32_t start = 0;
         std::uint32_t end   = 0;
@@ -43,37 +31,6 @@ namespace {
         std::uint32_t start = 0;
         std::uint32_t end   = 0;
     };
-
-    std::string_view node_slice(std::string_view src, TSNode node) noexcept
-    {
-        const std::uint32_t s = ts_node_start_byte(node);
-        const std::uint32_t e = ts_node_end_byte(node);
-        if (s > e || e > src.size()) {
-            return { };
-        }
-        return src.substr(s, e - s);
-    }
-
-    bool ascii_iequals(std::string_view a, std::string_view b) noexcept
-    {
-        if (a.size() != b.size()) {
-            return false;
-        }
-        for (std::size_t i = 0; i < a.size(); ++i) {
-            const auto ca = static_cast<unsigned char>(a[i]);
-            const auto cb = static_cast<unsigned char>(b[i]);
-            const char la = (ca >= 'A' && ca <= 'Z')
-                ? static_cast<char>(ca + ('a' - 'A'))
-                : static_cast<char>(ca);
-            const char lb = (cb >= 'A' && cb <= 'Z')
-                ? static_cast<char>(cb + ('a' - 'A'))
-                : static_cast<char>(cb);
-            if (la != lb) {
-                return false;
-            }
-        }
-        return true;
-    }
 
     TSParser* css_parser()
     {
@@ -126,7 +83,7 @@ namespace {
         for (std::uint32_t i = 0; i < count; ++i) {
             const TSNode child = ts_node_named_child(node, i);
             if (std::string_view(ts_node_type(child)) == "class_name") {
-                return node_slice(css, child);
+                return ts_node_text(child, css);
             }
         }
         return { };
@@ -166,7 +123,7 @@ namespace {
             return true;
         }
         if (t == "tag_name") {
-            const std::string_view name = node_slice(css, leaf);
+            const std::string_view name = ts_node_text(leaf, css);
             return ascii_iequals(name, "html") || ascii_iequals(name, "body");
         }
         if (t == "pseudo_class_selector") {
@@ -178,14 +135,13 @@ namespace {
     void process_compound_selector(TSNode compound, std::string_view css,
         std::string_view attr_selector, std::vector<TextEdit>& edits)
     {
-        // Unwrap standalone :global(...) without scoping.
         if (std::string_view(ts_node_type(compound)) == "pseudo_class_selector"
             && ascii_iequals(pseudo_class_name(compound, css), "global")) {
             TSNode left { };
             TSNode args { };
             if (!find_left_selector(compound, left)
                 && find_pseudo_arguments(compound, args)) {
-                std::string_view inner = node_slice(css, args);
+                std::string_view inner = ts_node_text(args, css);
                 if (inner.size() >= 2 && inner.front() == '('
                     && inner.back() == ')') {
                     inner.remove_prefix(1);
@@ -197,8 +153,6 @@ namespace {
             }
         }
 
-        // Unwrap any trailing :global(...) attached to a base selector while
-        // still scoping the base selector.
         TSNode cur = compound;
         while (std::string_view(ts_node_type(cur)) == "pseudo_class_selector"
             && ascii_iequals(pseudo_class_name(cur, css), "global")) {
@@ -208,7 +162,7 @@ namespace {
                 break;
             }
             if (find_pseudo_arguments(cur, args)) {
-                std::string_view inner = node_slice(css, args);
+                std::string_view inner = ts_node_text(args, css);
                 if (inner.size() >= 2 && inner.front() == '('
                     && inner.back() == ')') {
                     inner.remove_prefix(1);
@@ -220,8 +174,6 @@ namespace {
             cur = left;
         }
 
-        // Strip trailing pseudo-elements and pseudo-classes to locate the end
-        // of the non-pseudo base selector.
         TSNode base        = cur;
         bool has_base_node = true;
         while (true) {
@@ -239,8 +191,6 @@ namespace {
             }
         }
 
-        // Walk all the way to the leftmost leaf to skip :root / html / body /
-        // &.
         TSNode leaf = base;
         while (is_wrapper_selector_type(ts_node_type(leaf))) {
             TSNode left { };
@@ -265,7 +215,7 @@ namespace {
         const std::uint32_t count = ts_node_child_count(node);
         for (std::uint32_t i = 0; i < count; ++i) {
             const TSNode child = ts_node_child(node, i);
-            if (!ts_node_is_named(child) && node_slice(src, child) == tok) {
+            if (!ts_node_is_named(child) && ts_node_text(child, src) == tok) {
                 return true;
             }
         }
@@ -298,7 +248,7 @@ namespace {
             const std::string_view ct = ts_node_type(child);
             if (ct == "accessibility_modifier"
                 || (!ts_node_is_named(child)
-                    && node_slice(src, child) == "readonly")) {
+                    && ts_node_text(child, src) == "readonly")) {
                 return true;
             }
         }
@@ -321,12 +271,12 @@ namespace {
 
         const TSNode next = ts_node_next_sibling(node);
         if (!ts_node_is_null(next) && !ts_node_is_named(next)
-            && node_slice(src, next) == ",") {
+            && ts_node_text(next, src) == ",") {
             e = ts_node_end_byte(next);
         } else {
             const TSNode prev = ts_node_prev_sibling(node);
             if (!ts_node_is_null(prev) && !ts_node_is_named(prev)
-                && node_slice(src, prev) == ",") {
+                && ts_node_text(prev, src) == ",") {
                 s = ts_node_start_byte(prev);
             }
         }
@@ -367,7 +317,7 @@ std::string scope_css(std::string_view css, std::string_view scope_id)
     const std::string attr_selector = "[data-wm-" + std::string(scope_id) + "]";
 
     std::vector<TextEdit> edits;
-    std::unordered_set<std::string> local_keyframes;
+    StringSet local_keyframes;
     std::vector<TSNode> anim_decls;
 
     std::vector<TSNode> stack;
@@ -383,12 +333,12 @@ std::string scope_css(std::string_view css, std::string_view scope_id)
             for (std::uint32_t i = 0; i < count; ++i) {
                 const TSNode child = ts_node_named_child(node, i);
                 if (std::string_view(ts_node_type(child)) == "keyframes_name") {
-                    const std::string name(node_slice(css, child));
+                    const std::string_view name = ts_node_text(child, css);
                     if (!name.empty()) {
-                        local_keyframes.insert(name);
+                        local_keyframes.emplace(name);
                         edits.push_back(TextEdit { ts_node_start_byte(child),
                             ts_node_end_byte(child),
-                            name + "-" + std::string(scope_id) });
+                            std::format("{}-{}", name, scope_id) });
                     }
                 }
             }
@@ -400,7 +350,7 @@ std::string scope_css(std::string_view css, std::string_view scope_id)
             for (std::uint32_t i = 0; i < count; ++i) {
                 const TSNode child = ts_node_named_child(node, i);
                 if (std::string_view(ts_node_type(child)) == "property_name") {
-                    const std::string_view prop = node_slice(css, child);
+                    const std::string_view prop = ts_node_text(child, css);
                     if (ascii_iequals(prop, "animation")
                         || ascii_iequals(prop, "animation-name")) {
                         anim_decls.push_back(node);
@@ -446,11 +396,11 @@ std::string scope_css(std::string_view css, std::string_view scope_id)
                 const TSNode cur = val_stack.back();
                 val_stack.pop_back();
                 if (std::string_view(ts_node_type(cur)) == "plain_value") {
-                    const std::string val(node_slice(css, cur));
+                    const std::string_view val = ts_node_text(cur, css);
                     if (local_keyframes.contains(val)) {
                         edits.push_back(TextEdit { ts_node_start_byte(cur),
                             ts_node_end_byte(cur),
-                            val + "-" + std::string(scope_id) });
+                            std::format("{}-{}", val, scope_id) });
                     }
                     continue;
                 }
@@ -527,7 +477,7 @@ std::expected<std::string, std::string> strip_typescript(
             const TSNode name_node
                 = ts_node_child_by_field_name(node, "name", 4);
             if (!ts_node_is_null(name_node)
-                && node_slice(ts_code, name_node) == "constructor") {
+                && ts_node_text(name_node, ts_code) == "constructor") {
                 const TSNode params
                     = ts_node_child_by_field_name(node, "parameters", 10);
                 if (!ts_node_is_null(params)) {
@@ -547,7 +497,6 @@ std::expected<std::string, std::string> strip_typescript(
             }
         }
 
-        // Whole-node type-only declarations and annotations.
         if (t == "interface_declaration" || t == "type_alias_declaration"
             || t == "ambient_declaration" || t == "abstract_method_signature"
             || t == "type_annotation" || t == "opting_type_annotation"
@@ -581,7 +530,7 @@ std::expected<std::string, std::string> strip_typescript(
         }
 
         if (t == "required_parameter" && ts_node_named_child_count(node) > 0
-            && node_slice(ts_code, ts_node_named_child(node, 0)) == "this") {
+            && ts_node_text(ts_node_named_child(node, 0), ts_code) == "this") {
             erase_with_adjacent_comma(node, ts_code, erases);
             continue;
         }
@@ -614,7 +563,7 @@ std::expected<std::string, std::string> strip_typescript(
             for (std::uint32_t i = 0; i < cc; ++i) {
                 const TSNode ch = ts_node_child(node, i);
                 if (!ts_node_is_named(ch)) {
-                    const std::string_view tok = node_slice(ts_code, ch);
+                    const std::string_view tok = ts_node_text(ch, ts_code);
                     if ((t == "optional_parameter" && tok == "?")
                         || (t == "public_field_definition"
                             && (tok == "?" || tok == "!" || tok == "readonly"))

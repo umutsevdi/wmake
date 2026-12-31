@@ -1,3 +1,4 @@
+#include "cli/ui.h"
 #include "wmake.h"
 
 #include <CLI/CLI.hpp>

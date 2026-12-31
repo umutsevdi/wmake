@@ -1,3 +1,4 @@
+#include "cli/ui.h"
 #include "wmake.h"
 
 #include <ftxui/component/component.hpp>
@@ -23,11 +24,6 @@ namespace {
     constexpr int RIGHT_WIDTH       = 34;
     constexpr int PANEL_HEIGHT      = 23;
     constexpr std::size_t MAX_FILES = 14;
-
-    ftxui::Element section_title(std::string_view title)
-    {
-        return ftxui::text(std::string(title)) | ftxui::bold | ftxui::dim;
-    }
 
     ftxui::InputOption field_option(
         std::string* content, std::string placeholder)
@@ -108,11 +104,9 @@ namespace {
         const std::string_view branch = is_last ? "└─ " : "├─ ";
         auto label                    = ftxui::text(std::string(rel_path));
 
-        if (rel_path.find("[post]") != std::string_view::npos
-            || rel_path.find("[pre]") != std::string_view::npos) {
+        if (rel_path.contains("[post]") || rel_path.contains("[pre]")) {
             label = std::move(label) | ftxui::color(ftxui::Color::Yellow);
-        } else if (rel_path.find("[each]") != std::string_view::npos
-            || rel_path.find("[list]") != std::string_view::npos) {
+        } else if (rel_path.contains("[each]") || rel_path.contains("[list]")) {
             label = std::move(label) | ftxui::color(ftxui::Color::Cyan);
         } else if (rel_path == ".gitignore" || rel_path == "package.json"
             || rel_path.starts_with("static/")) {
@@ -133,7 +127,7 @@ namespace {
             = target_dir.empty() ? "./" : (target_dir + "/");
 
         ftxui::Elements tree;
-        tree.push_back(section_title("Preview"));
+        tree.push_back(ui_section_title("Preview"));
         tree.push_back(ftxui::separatorEmpty());
         tree.push_back(ftxui::text(root_name) | ftxui::bold);
 
@@ -256,19 +250,13 @@ bool run_init_wizard(InitOptions& options)
         };
 
         auto header = ftxui::vbox({
-            ftxui::hbox({
-                ftxui::text("w") | ftxui::dim | ftxui::underlined,
-                ftxui::text("M") | ftxui::bold | ftxui::underlined,
-                ftxui::text("ake") | ftxui::bold,
-                ftxui::text(std::format(" v{}", WMAKE_VERSION)) | ftxui::dim,
-                ftxui::text("  init") | ftxui::bold,
-            }),
+            ui_brand_header("init"),
             ftxui::text("Scaffold a new static site project") | ftxui::dim,
             ftxui::separatorEmpty(),
         });
 
         auto left_panel = ftxui::vbox({
-                              section_title("Project"),
+                              ui_section_title("Project"),
                               ftxui::separatorEmpty(),
                               field_row("Directory", dir_input->Render()),
                               field_row("Site Title", title_input->Render()),
@@ -276,13 +264,13 @@ bool run_init_wizard(InitOptions& options)
                               ftxui::separatorEmpty(),
                               ftxui::separatorLight() | ftxui::dim,
                               ftxui::separatorEmpty(),
-                              section_title("Template"),
+                              ui_section_title("Template"),
                               ftxui::separatorEmpty(),
                               tmpl_radio->Render(),
                               ftxui::separatorEmpty(),
                               ftxui::separatorLight() | ftxui::dim,
                               ftxui::separatorEmpty(),
-                              section_title("Actions"),
+                              ui_section_title("Actions"),
                               ftxui::separatorEmpty(),
                               git_check->Render(),
                               npm_check->Render(),

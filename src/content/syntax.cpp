@@ -1,3 +1,5 @@
+#include "core/ts_util.h"
+#include "core/util.h"
 #include "embedded_grammars.h"
 #include "wmake.h"
 
@@ -39,30 +41,6 @@ namespace {
         PRED_MATCH,
         PRED_NOT_MATCH,
     };
-
-    struct TsQueryDeleter {
-        void operator()(TSQuery* q) const noexcept { ts_query_delete(q); }
-    };
-
-    struct TsParserDeleter {
-        void operator()(TSParser* p) const noexcept { ts_parser_delete(p); }
-    };
-
-    struct TsTreeDeleter {
-        void operator()(TSTree* t) const noexcept { ts_tree_delete(t); }
-    };
-
-    struct TsCursorDeleter {
-        void operator()(TSQueryCursor* c) const noexcept
-        {
-            ts_query_cursor_delete(c);
-        }
-    };
-
-    using TsQueryPtr  = std::unique_ptr<TSQuery, TsQueryDeleter>;
-    using TsParserPtr = std::unique_ptr<TSParser, TsParserDeleter>;
-    using TsTreePtr   = std::unique_ptr<TSTree, TsTreeDeleter>;
-    using TsCursorPtr = std::unique_ptr<TSQueryCursor, TsCursorDeleter>;
 
     struct PredicateStep {
         bool is_capture        = false;
@@ -107,21 +85,9 @@ namespace {
 :where(.wm-hl-comment){color:var(--wm-color-comment);font-style:italic;}
 )";
 
-    constexpr char ascii_tolower(unsigned char ch) noexcept
-    {
-        if (ch >= 'A' && ch <= 'Z') {
-            return static_cast<char>(ch + ('a' - 'A'));
-        }
-        return static_cast<char>(ch);
-    }
-
     std::string normalize_lang_hint(std::string_view hint)
     {
-        while (!hint.empty()
-            && (hint.front() == ' ' || hint.front() == '\t'
-                || hint.front() == '\r' || hint.front() == '\n')) {
-            hint.remove_prefix(1);
-        }
+        hint                  = trim_ws(hint);
         const std::size_t end = hint.find_first_of(" \t\r\n{");
         if (end != std::string_view::npos) {
             hint = hint.substr(0, end);
@@ -129,12 +95,7 @@ namespace {
         if (!hint.empty() && hint.front() == '.') {
             hint.remove_prefix(1);
         }
-        std::string lowered;
-        lowered.reserve(hint.size());
-        for (const unsigned char ch : hint) {
-            lowered.push_back(ascii_tolower(ch));
-        }
-        return lowered;
+        return ascii_lower(hint);
     }
 
     std::string_view capture_name_view(
@@ -288,17 +249,6 @@ namespace {
         return predicates;
     }
 
-    std::string_view node_text(
-        std::string_view code, const TSNode& node) noexcept
-    {
-        const std::uint32_t begin = ts_node_start_byte(node);
-        const std::uint32_t end   = ts_node_end_byte(node);
-        if (begin > end || end > code.size()) {
-            return { };
-        }
-        return code.substr(begin, end - begin);
-    }
-
     std::string_view field_text(std::string_view code, const TSNode& node,
         std::string_view field) noexcept
     {
@@ -308,7 +258,7 @@ namespace {
             if (name != nullptr && field == name) {
                 const TSNode found = ts_node_child(node, child);
                 if (!ts_node_is_null(found)) {
-                    return node_text(code, found);
+                    return ts_node_text(found, code);
                 }
             }
         }
@@ -328,7 +278,7 @@ namespace {
                 continue;
             }
             return pred.field.empty()
-                ? node_text(code, captured.node)
+                ? ts_node_text(captured.node, code)
                 : field_text(code, captured.node, pred.field);
         }
         return { };
@@ -349,8 +299,7 @@ namespace {
             case PRED_NOT_EQUAL: matched = body == pred.values.front(); break;
             case PRED_ANY_OF:
             case PRED_NOT_ANY_OF:
-                matched
-                    = std::ranges::find(pred.values, body) != pred.values.end();
+                matched = std::ranges::contains(pred.values, body);
                 break;
             case PRED_MATCH:
             case PRED_NOT_MATCH:
@@ -417,19 +366,6 @@ namespace {
         return "";
     }
 
-    void append_html_escaped(std::string& out, std::string_view text)
-    {
-        for (const char ch : text) {
-            switch (ch) {
-            case '&': out.append("&amp;"); break;
-            case '<': out.append("&lt;"); break;
-            case '>': out.append("&gt;"); break;
-            case '"': out.append("&quot;"); break;
-            default: out.push_back(ch); break;
-            }
-        }
-    }
-
     std::vector<std::unique_ptr<LanguageRuntime>>& language_registry()
     {
         static std::vector<std::unique_ptr<LanguageRuntime>> registry = [] {
@@ -455,10 +391,8 @@ namespace {
         }
         for (const auto& entry : language_registry()) {
             const embedded::SyntaxGrammarEntry* spec = entry->spec;
-            if (spec->name == key) {
-                return entry.get();
-            }
-            if (std::ranges::find(spec->aliases, key) != spec->aliases.end()) {
+            if (spec->name == key
+                || std::ranges::contains(spec->aliases, key)) {
                 return entry.get();
             }
         }
@@ -596,12 +530,12 @@ std::optional<HighlightResult> highlight_code_html(
         const std::string_view chunk = code.substr(pos, next - pos);
         const std::string_view cls   = token_class(tok);
         if (cls.empty()) {
-            append_html_escaped(html, chunk);
+            append_html_escaped(html, chunk, false);
         } else {
             html.append("<span class=\"");
             html.append(cls);
             html.append("\">");
-            append_html_escaped(html, chunk);
+            append_html_escaped(html, chunk, false);
             html.append("</span>");
         }
         pos = next;

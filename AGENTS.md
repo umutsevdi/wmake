@@ -8,11 +8,10 @@
 
 - Keep CMake configuration in the root `CMakeLists.txt` plus the three focused modules under `cmake/` (`deps.cmake`, `grammars.cmake`, `templates.cmake`). Do not add nested `CMakeLists.txt` files unless requested.
 - Build with `cmake --preset debug && cmake --build --preset debug`.
-- Keep headers flat directly in `include/` (no `include/wmake/` subfolder) and implementations in `src/`.
+- Keep the public library API in `include/wmake.h` (no `include/wmake/` subfolder) and organize implementations and private internal headers in shallow domain folders under `src/` (`core/`, `content/`, `engine/`, `site/`, `serve/`, `cli/`, plus `src/init.cpp`).
 - Store `wmake init` starter templates as regular files under `templates/<name>/`; `cmake/templates.cmake` embeds them into `embedded_templates.h` at build time.
-- Group related declarations in `include/wmake.h` instead of splitting them across many tiny headers.
 - Keep function definitions in `.cpp` files unless they are `inline`, `constexpr`, or templates that must live in a header.
-- Keep all OS-specific code (Windows/macOS/POSIX process spawning, TTY checks, environment lookup) and shared file I/O in `src/platform.cpp`. Do not use Linux-only APIs (`execvpe`, raw `<unistd.h>`) outside `src/platform.cpp`.
+- Keep all OS-specific code (Windows/macOS/POSIX process spawning, TTY checks, environment lookup) and shared file I/O in `src/core/platform.cpp`. Do not use Linux-only APIs (`execvpe`, raw `<unistd.h>`) outside `src/core/platform.cpp`.
 
 ## C++ Style & Design
 

@@ -15,17 +15,42 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace wm {
 
-using ComponentMap = std::unordered_map<std::string, std::string>;
-using EnvMap       = std::unordered_map<std::string, std::string>;
+struct StringHash {
+    using is_transparent = void;
+
+    [[nodiscard]] std::size_t operator()(std::string_view sv) const noexcept
+    {
+        return std::hash<std::string_view> { }(sv);
+    }
+
+    [[nodiscard]] std::size_t operator()(const std::string& s) const noexcept
+    {
+        return std::hash<std::string_view> { }(s);
+    }
+
+    [[nodiscard]] std::size_t operator()(const char* s) const noexcept
+    {
+        return std::hash<std::string_view> { }(s);
+    }
+};
+
+template <typename V>
+using StringMap
+    = std::unordered_map<std::string, V, StringHash, std::equal_to<>>;
+using StringSet = std::unordered_set<std::string, StringHash, std::equal_to<>>;
+
+using ComponentMap = StringMap<std::string>;
+using EnvMap       = StringMap<std::string>;
 using EnvList      = std::vector<std::pair<std::string, std::string>>;
 
 struct FrontmatterResult {
-    std::unordered_map<std::string, std::string> meta;
+    StringMap<std::string> meta;
     std::string_view body;
     std::uint32_t body_line_offset = 0;
 };
@@ -43,7 +68,7 @@ struct MarkdownDoc {
     std::string filename;
     std::string slug;
     std::string url;
-    std::unordered_map<std::string, std::string> meta;
+    StringMap<std::string> meta;
     std::string html;
     std::vector<HeadingEntry> headings;
     bool has_highlighted_code = false;
@@ -376,8 +401,7 @@ void print_ok(std::string_view message);
 [[nodiscard]] EnvMap parse_dotenv(std::string_view raw);
 
 [[nodiscard]] std::expected<void, std::string> validate_route_frontmatter(
-    const std::unordered_map<std::string, std::string>& meta,
-    std::string_view source_label);
+    const StringMap<std::string>& meta, std::string_view source_label);
 
 [[nodiscard]] bool syntax_language_supported(std::string_view lang);
 
@@ -395,8 +419,6 @@ void print_ok(std::string_view message);
 
 [[nodiscard]] std::expected<std::string, std::string> strip_typescript(
     std::string_view ts_code);
-
-[[nodiscard]] std::string render_markdown(std::string_view body);
 
 [[nodiscard]] std::expected<MarkdownDoc, std::string> load_markdown_doc(
     const std::filesystem::path& abs_path,
@@ -419,10 +441,5 @@ void print_ok(std::string_view message);
 
 [[nodiscard]] std::expected<InitResult, std::string> init_project(
     const InitOptions& options);
-
-[[nodiscard]] bool run_init_wizard(InitOptions& options);
-
-[[nodiscard]] std::expected<void, std::string> run_serve_ui(
-    const ServeOptions& options);
 
 } // namespace wm
