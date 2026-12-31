@@ -44,7 +44,7 @@ void BuildContext::enqueue_render_write(ThreadPool& pool,
 
 void BuildContext::render_page_batch(ThreadPool& pool,
     const std::vector<PageFile>& pages,
-    const std::vector<MarkdownDoc>& active_docs)
+    const std::vector<MarkdownDoc>& active_docs, RenderPhase phase)
 {
     for (const PageFile& page : pages) {
         const MarkdownDoc* active
@@ -60,6 +60,8 @@ void BuildContext::render_page_batch(ThreadPool& pool,
             .base_line   = page.body_line_offset,
             .dotenv      = &dotenv,
             .emitted     = &emitted,
+            .phase       = phase,
+            .offline     = options.offline,
         };
         enqueue_render_write(
             pool, page.contents, options.output_dir / page.out_rel, rctx);

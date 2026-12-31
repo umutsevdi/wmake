@@ -4,6 +4,7 @@
 #include <doctest/doctest.h>
 #include <httplib.h>
 
+#include <atomic>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -594,6 +595,228 @@ TEST_CASE("wm-iter type=\"json\" iterates local files, nested arrays, and "
         "<wm-iter type=\"json\" src=\"../secret.json\"></wm-iter>", ctx);
     REQUIRE_FALSE(escape_err.has_value());
     CHECK(escape_err.error().contains("escapes the site root"));
+
+    srv.stop();
+    srv_thread.join();
+}
+
+TEST_CASE("date format, negated conds, missing warnings, escaped quotes, "
+          "strip frontmatter, and fetch caching")
+{
+    const TempDir root("wmake_test_report_features");
+    const auto site = root.path / "site";
+
+    write_file(site / "content/resume.md",
+        "---\ntitle: Resume\ndate: 2024-01-30\n---\n# Jane Doe\nBody text.\n");
+
+    std::atomic<int> hits { 0 };
+    httplib::Server srv;
+    srv.Get("/feed.txt", [&](const httplib::Request&, httplib::Response& res) {
+        const int n = ++hits;
+        res.set_content("payload-" + std::to_string(n), "text/plain");
+    });
+    srv.Get("/items.json", [&](const httplib::Request&, httplib::Response& res) {
+        const int n = ++hits;
+        res.set_content(
+            R"([{"name":"a","rank":2},{"name":"b"},{"name":"c","rank":1,"hits":)"
+                + std::to_string(n) + "}]",
+            "application/json");
+    });
+    const int port = srv.bind_to_any_port("127.0.0.1");
+    REQUIRE(port > 0);
+    std::jthread srv_thread([&] { srv.listen_after_bind(); });
+
+    const std::vector<wm::MarkdownDoc> docs {
+        make_doc("blog/a.md",
+            { { "title", "Alpha" }, { "date", "2024-01-30T00:00:00+03:00" },
+                { "tags", "cpp, web" } }),
+        make_doc("blog/b.md", { { "title", "Beta" }, { "tags", "rust" } }),
+    };
+    const wm::ComponentMap comps {
+        { "wrap.html",
+            "<h1 title=\"<wm-meta key='t' />\"><wm-meta key=\"t\" /></h1>" },
+    };
+
+    SUBCASE("wm-meta format and invalid date errors")
+    {
+        const wm::RenderContext ctx { docs, comps, "blog", &docs[0], nullptr,
+            wm::ESCAPE_HTML, "src/pages/blog/[each].html", site };
+        const auto ok = wm::render_html_template(
+            "<time datetime=\"<wm-meta key='date' format='iso' />\">"
+            "<wm-meta key=\"date\" format=\"%b %-d, %Y\" /></time>"
+            "<pubDate><wm-meta key=\"date\" format=\"rfc822\" /></pubDate>"
+            "<wm-meta key=\"missing\" default=\"\" format=\"%Y\" />",
+            ctx);
+        REQUIRE(ok.has_value());
+        CHECK(*ok
+            == "<time datetime=\"2024-01-29T21:00:00Z\">Jan 30, 2024</time>"
+               "<pubDate>Mon, 29 Jan 2024 21:00:00 GMT</pubDate>");
+
+        const auto bad = wm::render_html_template(
+            "<wm-meta key=\"title\" format=\"rfc822\" />", ctx);
+        REQUIRE_FALSE(bad.has_value());
+        CHECK(bad.error().contains("Invalid date"));
+    }
+
+    SUBCASE("nmatch, ncontains, and missing-key warning on negated wm-if")
+    {
+        std::vector<std::string> warnings;
+        const wm::RenderContext ctx { docs, comps, "blog", &docs[0], &warnings,
+            wm::ESCAPE_HTML, "src/pages/blog/[each].html", site };
+
+        const auto res = wm::render_html_template(
+            "<wm-if cond=\"nmatch\" key=\"url\" value=\"/, /blog/, /uses/\">"
+            "H1</wm-if>"
+            "<wm-if cond=\"nmatch\" key=\"url\" value=\"/blog/*\">NO</wm-if>"
+            "<wm-if cond=\"ncontains\" key=\"tags\" value=\"rust\">NR</wm-if>"
+            "<wm-if cond=\"ncontains\" key=\"tags\" value=\"cpp\">NC</wm-if>"
+            "<wm-if cond=\"eq\" key=\"draft\" value=\"true\">D</wm-if>"
+            "<wm-if cond=\"neq\" key=\"nonexistent\" value=\"/\">W</wm-if>",
+            ctx);
+        REQUIRE(res.has_value());
+        CHECK(*res == "H1NRW");
+        REQUIRE(warnings.size() == 1);
+        CHECK(warnings[0].contains("key 'nonexistent' is not set"));
+    }
+
+    SUBCASE("escaped quotes inside attribute wm tags")
+    {
+        const wm::RenderContext ctx { docs, comps, "blog", &docs[0], nullptr,
+            wm::ESCAPE_HTML, "src/pages/blog/[each].html", site };
+
+        const auto escaped = wm::render_html_template(
+            "<wm-comp src=\"/wrap.html\" "
+            "t=\"<wm-if cond=\\\"exist\\\" key=\\\"title\\\">"
+            "<wm-meta key=\\\"title\\\" /></wm-if>\" />"
+            "<a href=\"<wm-meta key=\\\"url\\\" />\">go</a>"
+            "<b data-x='<wm-meta key=\\'slug\\' />'>s</b>",
+            ctx);
+        REQUIRE(escaped.has_value());
+        CHECK(*escaped
+            == "<h1 title=\"Alpha\">Alpha</h1>"
+               "<a href=\"/blog/a.html\">go</a>"
+               "<b data-x='a'>s</b>");
+    }
+
+    SUBCASE("wm-iter sort missing modes, zero-match warning, and post default")
+    {
+        std::vector<std::string> warnings;
+        const wm::RenderContext ctx { docs, comps, "blog", nullptr, &warnings,
+            wm::ESCAPE_HTML, "src/pages/blog/index.html", site };
+
+        const auto last_quiet = wm::render_html_template(
+            "<wm-iter sort=\"-date\" missing=\"last\">"
+            "<wm-meta key=\"title\" />,</wm-iter>",
+            ctx);
+        REQUIRE(last_quiet.has_value());
+        CHECK(*last_quiet == "Alpha,Beta,");
+        CHECK(warnings.empty());
+
+        const auto first_quiet = wm::render_html_template(
+            "<wm-iter sort=\"-date\" missing=\"first\">"
+            "<wm-meta key=\"title\" />,</wm-iter>",
+            ctx);
+        REQUIRE(first_quiet.has_value());
+        CHECK(*first_quiet == "Beta,Alpha,");
+        CHECK(warnings.empty());
+
+        const auto skip_quiet = wm::render_html_template(
+            "<wm-iter sort=\"-date\" missing=\"skip\">"
+            "<wm-meta key=\"title\" />,</wm-iter>",
+            ctx);
+        REQUIRE(skip_quiet.has_value());
+        CHECK(*skip_quiet == "Alpha,");
+        CHECK(warnings.empty());
+
+        const auto empty_res = wm::render_html_template(
+            "<wm-iter src=\"nope\"><wm-meta key=\"title\" /></wm-iter>", ctx);
+        REQUIRE(empty_res.has_value());
+        CHECK(empty_res->empty());
+        REQUIRE(warnings.size() == 1);
+        CHECK(warnings[0].contains("matched 0 items"));
+        CHECK(warnings[0].contains("relative to src/pages/"));
+
+        warnings.clear();
+        const std::vector<wm::MarkdownDoc> post_docs {
+            make_doc("blog/a.html", { { "title", "A" } }),
+        };
+        wm::RenderContext post_ctx { post_docs, comps, "blog", nullptr,
+            &warnings, wm::ESCAPE_HTML, "src/pages/blog/rss[post].xml", site };
+        post_ctx.phase      = wm::RENDER_POST;
+        const auto post_res = wm::render_html_template(
+            "<wm-iter><wm-meta key=\"title\" /></wm-iter>", post_ctx);
+        REQUIRE(post_res.has_value());
+        CHECK(*post_res == "A");
+        CHECK(warnings.empty());
+    }
+
+    SUBCASE("wm-fetch strip frontmatter, resolved path errors, cached, offline")
+    {
+        wm::RenderContext ctx { docs, comps, ".", nullptr, nullptr,
+            wm::ESCAPE_NONE, "src/pages/llms.txt", site };
+
+        const auto stripped = wm::render_html_template(
+            "<wm-fetch src=\"/content/resume.md\" strip=\"frontmatter\" />",
+            ctx);
+        REQUIRE(stripped.has_value());
+        CHECK(*stripped == "# Jane Doe\nBody text.\n");
+
+        const auto missing_file = wm::render_html_template(
+            "<wm-fetch src=\"content/missing.md\" />", ctx);
+        REQUIRE_FALSE(missing_file.has_value());
+        CHECK(missing_file.error().contains("relative to project root"));
+
+        const std::string feed_url
+            = "http://127.0.0.1:" + std::to_string(port) + "/feed.txt";
+        const std::string tpl
+            = "<wm-fetch src=\"" + feed_url + "\" cached=\"3600\" />";
+
+        const auto first = wm::render_html_template(tpl, ctx);
+        REQUIRE(first.has_value());
+        CHECK(*first == "payload-1");
+        CHECK(hits.load() == 1);
+
+        const auto second = wm::render_html_template(tpl, ctx);
+        REQUIRE(second.has_value());
+        CHECK(*second == "payload-1");
+        CHECK(hits.load() == 1);
+
+        const std::string json_url
+            = "http://127.0.0.1:" + std::to_string(port) + "/items.json";
+        const std::string json_tpl = "<wm-iter type=\"json\" src=\"" + json_url
+            + "\" cached=\"3600\" sort=\"rank\" missing=\"last\">"
+              "<wm-meta key=\"name\" />,</wm-iter>";
+        const auto j1 = wm::render_html_template(json_tpl, ctx);
+        REQUIRE(j1.has_value());
+        CHECK(*j1 == "c,a,b,");
+        CHECK(hits.load() == 2);
+
+        const auto j2 = wm::render_html_template(json_tpl, ctx);
+        REQUIRE(j2.has_value());
+        CHECK(*j2 == "c,a,b,");
+        CHECK(hits.load() == 2);
+
+        srv.stop();
+        srv_thread.join();
+
+        ctx.offline       = true;
+        const auto off_ok = wm::render_html_template(tpl, ctx);
+        REQUIRE(off_ok.has_value());
+        CHECK(*off_ok == "payload-1");
+
+        const auto off_miss = wm::render_html_template(
+            "<wm-fetch src=\"http://127.0.0.1:1/uncached.txt\" "
+            "default=\"fallback\" />",
+            ctx);
+        REQUIRE(off_miss.has_value());
+        CHECK(*off_miss == "fallback");
+
+        const auto off_err = wm::render_html_template(
+            "<wm-fetch src=\"http://127.0.0.1:1/uncached.txt\" />", ctx);
+        REQUIRE_FALSE(off_err.has_value());
+        CHECK(off_err.error().contains("Offline mode"));
+        return;
+    }
 
     srv.stop();
     srv_thread.join();

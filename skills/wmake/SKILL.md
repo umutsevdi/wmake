@@ -23,12 +23,12 @@ wmake init my-site -y -t blog --title "My Site" --url "https://example.com"
 # Templates: minimal | blog | full (Tailwind v4 + TypeScript + esbuild)
 # Optional flags: --git, --npm, -f/--force
 
-# Production build (default subcommand; skips draft: true posts)
-wmake build [-i .] [-o out] [-j 0] [--drafts] [--no-npm]
+# Production build (default subcommand; skips draft: true posts; -o defaults to <input>/out)
+wmake build [-i .] [-o <input>/out] [-j 0] [--drafts] [--no-npm] [--offline]
 
 # Dev server (auto-headless when non-TTY; watches src/, static/, package.json,
 # .env, and every [each].html src: directory)
-wmake serve [-i .] [-o out] [--host 127.0.0.1] [-p 8080] [--poll 200] [--no-reload] [--no-npm]
+wmake serve [-i .] [-o <input>/out] [--host 127.0.0.1] [-p 8080] [--poll 200] [--no-reload] [--no-npm] [--offline]
 ```
 
 ## Project Layout and Routing
@@ -111,19 +111,19 @@ All 12 supported tags (unknown `<wm-*>` tags or unknown attributes fail the buil
 | `<wm-comp>` | `src` (required) + arbitrary props | Includes `src/comp/<src>`. Leading `/` and `.html` optional (`src="/base"` -> `src/comp/base.html`). Supports self-closing or body content. Detects include cycles. |
 | `<wm-comp-body />` | `name` (optional) | Inserts caller's default body (no `name`) or named slot inside a component. Slot content evaluates in the **caller's** scope. |
 | `<wm-slot>` | `name` (required) | Direct child of `<wm-comp>` that fills `<wm-comp-body name="..." />`. Must have closing `</wm-slot>`. |
-| `<wm-meta />` | `key` (required), `type` (`comp`\|`page`), `default`, `raw` (`true`\|`false`) | Inserts component arg, loop variable, or page metadata. Default lookup order: `comp` then `page`. HTML/XML-escaped by default in `.html`/`.xml`/`.svg`; pass `raw="true"` for unescaped output. |
+| `<wm-meta />` | `key` (required), `type` (`comp`\|`page`), `default`, `raw` (`true`\|`false`), `format` | Inserts component arg, loop variable, or page metadata. Default lookup order: `comp` then `page`. HTML/XML-escaped by default in `.html`/`.xml`/`.svg`; pass `raw="true"` for unescaped output. Pass `format="..."` to format ISO-8601 dates using presets (`rfc822`, `iso`, `date`) or `strftime` tokens (`%Y`, `%y`, `%m`, `%-m`, `%d`, `%-d`, `%b`, `%B`, `%a`, `%A`, `%H`, `%-H`, `%I`, `%-I`, `%p`, `%M`, `%S`, `%z`, `%:z`, `%%`). |
 | `<wm-md />` | *(none)* | Inserts rendered GFM HTML for the active Markdown document (with unique heading `id`s). |
 | `<wm-toc />` | `min` (`1`-`6`, default `2`), `max` (`1`-`6`, default `4`) | Emits `<nav class="wm-toc"><ul><li class="wm-toc-hN"><a href="#id">...</a></li></ul></nav>` for the active Markdown document. |
-| `<wm-iter>` | File mode: `type`, `src`, `depth`, `accept`, `ignore`, `where`, `cond`, `value`, `group`, `sep`, `sort`, `limit`, `paginate`<br>Split mode: `type="split"`, `key`, `sep`, `sort`, `limit`<br>JSON mode: `type="json"`, `src`, `key`, `where`, `cond`, `value`, `sep`, `sort`, `limit` | Repeats body per matched file (or grouped frontmatter values), delimited string item, or JSON array item. Must have closing `</wm-iter>`. Each mode rejects the other modes' attributes. |
+| `<wm-iter>` | File mode: `type`, `src`, `depth`, `accept`, `ignore`, `where`, `cond`, `value`, `group`, `sep`, `sort`, `missing`, `limit`, `paginate`<br>Split mode: `type="split"`, `key`, `sep`, `sort`, `limit`<br>JSON mode: `type="json"`, `src`, `key`, `where`, `cond`, `value`, `sep`, `sort`, `missing`, `limit`, `cached` | Repeats body per matched file (or grouped frontmatter values), delimited string item, or JSON array item. Must have closing `</wm-iter>`. Each mode rejects the other modes' attributes. |
 | `<wm-emit>` | `slug` or `path` (exactly one required) | Emits its rendered body as a standalone output file in `out/` (with its own `url`, `<style>`/`<script>` hoisting, manifest pruning, and `[post]` artifact visibility) while outputting nothing into the enclosing page. Works in any file/phase; nested `<wm-emit>` fails the build. |
-| `<wm-if>` | `cond` (`exist`\|`eq`\|`neq`\|`match`\|`contains`\|`gt`\|`gte`\|`lt`\|`lte`), `type` (`page`\|`comp`\|`env`\|`slot`, optional), `key` (optional for `slot`), `value` (required unless `exist`) | Conditional block. `exist` is true when key is present and non-empty. `match` uses comma-separated globs (`*`, `?`). `contains` matches an exact comma-separated item/slug. Must have closing `</wm-if>`. |
+| `<wm-if>` | `cond` (`exist`\|`eq`\|`neq`\|`match`\|`nmatch`\|`contains`\|`ncontains`\|`gt`\|`gte`\|`lt`\|`lte`), `type` (`page`\|`comp`\|`env`\|`slot`, optional), `key` (optional for `slot`), `value` (required unless `exist`) | Conditional block. `exist` is true when key is present and non-empty. `match`/`nmatch` use comma-separated globs (`*`, `?`). `contains`/`ncontains` match an exact comma-separated item/slug. Must have closing `</wm-if>`. |
 | `<wm-else>` | *(none)* | Optional fallback directly inside `<wm-if>...</wm-if>`. |
 | `<wm-getenv />` | `key` (required), `default`, `raw` (`true`\|`false`) | Reads an OS environment variable at build time, then falls back to `.env`. Escaped like `<wm-meta>` unless `raw="true"`. |
-| `<wm-fetch />` | `src` (required), `default`, `escape` (`true`\|`false`) | Injects local file (relative to project root; paths outside it fail the build) or `http://`/`https://` response verbatim at build time (`escape="true"` HTML-escapes it). |
+| `<wm-fetch />` | `src` (required), `default`, `escape` (`true`\|`false`), `strip` (`frontmatter`), `cached` (seconds) | Injects local file (relative to project root; paths outside it fail the build) or `http://`/`https://` response verbatim at build time (`escape="true"` HTML-escapes it, `strip="frontmatter"` removes leading `---` YAML frontmatter, `cached="3600"` caches remote URLs in `.wmake-cache/` for `N` seconds). |
 
 ### Inline Tags Inside Attributes
 
-`<wm-meta>`, `<wm-getenv>`, `<wm-if>`, and `<wm-iter>` expand inside quoted HTML attribute values, `<wm-comp>` props, and `<wm-fetch src="...">`. They evaluate in the caller's scope. Nest them with the opposite quote style; colliding quotes fail the build with a `quote collision` error.
+`<wm-meta>`, `<wm-getenv>`, `<wm-if>`, and `<wm-iter>` expand inside quoted HTML attribute values, `<wm-comp>` props, and `<wm-fetch src="...">`. They evaluate in the caller's scope. Nest them with the opposite quote style (`'` inside `"`) or escape matching inner quotes (`\"` inside `"`, `\'` inside `'`); unescaped colliding quotes fail the build with a `quote collision` error.
 
 ```html
 <wm-comp src="/base.html"
@@ -158,7 +158,9 @@ GREETING="line one\nline two"
 - **`type` omitted**: checks component args first, then page meta, matching `<wm-meta>`. Pass `page`, `comp`, or `env` to restrict.
 - **`type="slot"`**: true when the caller passed non-empty content to the named slot. Omit `key` to test the default `<wm-comp-body />` slot.
 - **`gt`**, **`gte`**, **`lt`**, **`lte`**: compare as integers when both sides are integers, otherwise by natural string order. False when the key is missing or empty.
-- **`match`**: `value` is a comma-separated list of globs; any hit passes.
+- **`match` / `nmatch`**: `value` is a comma-separated list of globs; `match` passes on any hit, `nmatch` passes when none match.
+- **`contains` / `ncontains`**: exact comma-separated item/slug match (or its negation).
+- **Missing keys on negated conditions**: `neq`, `nmatch`, and `ncontains` evaluate to `true` when the key is missing and emit a warning so typos (e.g. `key="path"` instead of `key="url"`) do not fail silently. Guard optional keys with `<wm-if cond="exist">`.
 - **Inside `<wm-iter type="json">`**: `cond="exist"` on a key that resolves to a non-empty array is true, so a nested loop can be guarded.
 - **`value` with `cond="exist"`**: ignored, emits a warning.
 
@@ -182,12 +184,12 @@ GREETING="line one\nline two"
 ### `<wm-iter>` Details
 
 **File mode (default)**:
-- `src`: starting directory relative to current page (default `.`; leading `/` starts from `src/pages/`).
+- `src`: starting directory relative to current page (default `.`; leading `/` starts from `src/pages/` in `[pre]`/main, or `out/` in `[post]`).
 - `depth`: `1` = current folder only (default), `2` = one subdir deep, `0` = unlimited recursion.
-- `accept` / `ignore`: comma-separated globs (`*`, `?`); `accept` defaults to `*.md`.
-- `where` / `cond` / `value` / `sep`: pre-loop filtering using the exact same `cond` operators as `<wm-if>` (`exist`, `eq`, `neq`, `match`, `contains`, `gt`, `gte`, `lt`, `lte`; `cond` defaults to `eq` when `value` is given, `exist` when omitted). Evaluated before `group`, `sort`, `limit`, and `paginate`.
+- `accept` / `ignore`: comma-separated globs (`*`, `?`); `accept` defaults to `*.md` in `[pre]`/main and `*.html` in `[post]`. Zero-match loops emit a warning with the resolved directory and base.
+- `where` / `cond` / `value` / `sep`: pre-loop filtering using the exact same `cond` operators as `<wm-if>` (`exist`, `eq`, `neq`, `match`, `nmatch`, `contains`, `ncontains`, `gt`, `gte`, `lt`, `lte`; `cond` defaults to `eq` when `value` is given, `exist` when omitted). Evaluated before `group`, `sort`, `limit`, and `paginate`.
 - `group` / `sep`: reduces matched files into unique values of any frontmatter key (splitting by `sep`, default `,`; pass `sep=""` for unsplit strings like author names). Exposes `value`, `slug`, and `item_count`; `sort` accepts `value`, `-value`, `slug`, `-slug`, `item_count`, `-item_count`.
-- `sort`: frontmatter key ascending (`order`, `date`) or descending (`-date`); default is path ascending. Comparison is natural (`v1.9` before `v1.10`, `2` before `10`). Items without the key sort last and emit `warning: sort key '<key>' is missing on N/M matched items`.
+- `sort` / `missing`: frontmatter key ascending (`order`, `date`) or descending (`-date`); default is path ascending. Comparison is natural (`v1.9` before `v1.10`, `2` before `10`). `missing` controls items lacking the sort key: `warn` (default: sort last and emit a warning), `last` (sort last silently), `first` (sort first silently), or `skip` (drop items without the key).
 - `limit`: max items after filtering and sorting.
 - `paginate`: on `[list].html`, splits items across `/dir/`, `/dir/2/`, ... and exposes `page_num`, `page_count`, `prev_page_url`, `next_page_url` on the list page.
 
@@ -199,8 +201,9 @@ GREETING="line one\nline two"
 
 **JSON mode (`type="json"`)**:
 - `src`: local JSON file relative to the project root, or an `http://`/`https://` URL. Optional when nested inside another JSON loop. Paths outside the project root fail the build.
+- `cached`: optional cache TTL in seconds (e.g. `cached="3600"`) for `http://`/`https://` URLs, stored under `.wmake-cache/`. Pass `--offline` on `wmake build`/`serve` to serve cached responses without making network requests.
 - `key`: dotted path to an array (e.g. `releases` or `data.items`). Default is the root, which must be an array.
-- `where`, `cond`, `value`, `sep`, `sort`, `limit`: same semantics as file mode, read from each item's fields (including scalar JSON arrays with `cond="contains"`).
+- `where`, `cond`, `value`, `sep`, `sort`, `missing`, `limit`: same semantics as file mode, read from each item's fields (including scalar JSON arrays with `cond="contains"` / `cond="ncontains"`).
 - **Scalars** (strings, numbers, booleans) are exposed as `value`. **Object** fields are exposed by name, nested objects by dotted path (`author.login`), and arrays of scalars joined with `, `. Arrays of objects are not flattened; loop over them.
 - Load and parse failures fail the build with the source path in the message.
 
@@ -281,7 +284,11 @@ Execution order during `wmake build`:
 1. `npm install` (only if `package.json` has `dependencies`/`devDependencies` and `node_modules/` is missing) and `npm run wmake:pre` (if defined), skipped with `--no-npm`.
 2. **`[pre]` phase**: `<name>[pre].<ext>` pages run first; `<wm-iter>` scans source files in `src/pages/`.
 3. **Main phase**: copies `static/` and renders regular pages, `[each].html`, and `[list].html` (plus any pages emitted via `<wm-emit>`).
-4. **`[post]` phase**: `<name>[post].<ext>` pages run last; `<wm-iter>` scans generated files in `out/` (retaining frontmatter on Markdown-generated `.html` files; use `accept="*.html"` for sitemaps/RSS).
+4. **`[post]` phase**: `<name>[post].<ext>` pages run last; `<wm-iter>` scans generated files in `out/` (with `accept` defaulting to `*.html`). Exposed metadata per artifact:
+   - **Markdown-generated `.html` pages**: `url`, `slug`, `word_count`, `reading_time`, `prev_url`/`prev_title`/`next_url`/`next_title`, plus all frontmatter keys.
+   - **Regular `.html` pages**: `url`, `slug`, plus all HTML frontmatter keys.
+   - **`[list].html` pages**: `url`, `slug`, `page_num`, `page_count`, `prev_page_url`, `next_page_url`, plus `[list].html` frontmatter keys.
+   - **`<wm-emit>`, `[pre]`, and `static/` artifacts**: `url`, `slug`.
 5. Stale files in `out/` are pruned.
 6. `npm run wmake:post` (if defined), skipped with `--no-npm`.
 
@@ -295,20 +302,20 @@ After editing templates, components, Markdown, or `.env`:
    ```bash
    wmake build --no-npm
    ```
-   (Run `wmake build` without `--no-npm` when also verifying `package.json` asset hooks.)
+   (Run `wmake build` without `--no-npm` when also verifying `package.json` asset hooks, or `--offline` to forbid network requests and serve from `.wmake-cache/`.)
 2. Check `stderr` and exit code:
    * Non-zero exit indicates a build error (`error: file:line:col: ...` with a source snippet and `hint:`).
-   * Missing `<wm-meta>` / `<wm-getenv>` keys without `default="..."` emit `warning: file:line:col: ...` (printed both on success and on build failure). `<wm-iter sort="...">` warns when items lack the sort key.
-3. Resolve all errors and any unintended warnings (add `default="..."` or guard optional keys with `<wm-if cond="exist" ...>`), then re-run `wmake build` until clean.
+   * Missing `<wm-meta>` / `<wm-getenv>` keys without `default="..."`, missing keys in negated `<wm-if>` (`neq`/`nmatch`/`ncontains`), zero-match `<wm-iter>` loops, and `<wm-iter sort="...">` with missing sort keys (unless `missing="last|first|skip"`) emit `warning: file:line:col: ...` (printed both on success and on build failure).
+3. Resolve all errors and any unintended warnings (add `default="..."`, `missing="last"`, or guard optional keys with `<wm-if cond="exist" ...>`), then re-run `wmake build` until clean.
 
 ## Common Pitfalls
 
 - **`.md` without `[each].html`**: Every directory under `src/pages/` containing `.md` files must have its own `[each].html` in that exact directory, or the build fails. Markdown outside `src/pages/` is only read through `[each].html` `src:`.
 - **`index.html` + `[list].html` conflict**: Do not put both in the same folder; `[list].html` already outputs `index.html`.
 - **`url:` in frontmatter**: fails the build. Set `slug:` instead. Two pages in one folder with the same `slug:` fail with `Duplicate output path`.
-- **RSS / Sitemap in `[post]`**: Remember `accept` defaults to `*.md`. In `[post]` files, pass `accept="*.html"` (and `ignore="index.html"` if excluding `[list].html`).
+- **Path bases differ by tag**: `[each].html` `src:`, `<wm-fetch src="...">`, and `<wm-iter type="json" src="...">` resolve relative to the **project root**; `<wm-iter>` file mode resolves relative to the current folder under `src/pages/` (or `out/` in `[post]`), with leading `/` jumping to that phase root.
 - **Silent warnings on optional fields**: Always pass `default=""` on optional `<wm-meta>`/`<wm-getenv>` tags (such as `desc`) or wrap them in `<wm-if cond="exist" ...>`.
 - **Component prop vs page meta collision**: Inside `src/comp/*.html`, `<wm-meta key="title" />` reads the component prop first; use `type="page"` to force reading the active page's frontmatter.
-- **Quote collisions in attributes**: An attribute wrapped in `"` cannot contain a nested tag with `"` attributes. Switch the inner tag to `'`.
+- **Quote collisions in attributes**: An attribute wrapped in `"` cannot contain an unescaped nested tag with `"` attributes. Switch the inner tag to `'` or escape inner quotes as `\"`.
 - **Styling `<wm-md />` or slotted content from a scoped `<style>`**: Scoped selectors only match elements written in the same file. Wrap child selectors targeting Markdown or slot content in `:global(...)` (e.g. `.prose :global(h2)`), or use `<style global>`.
 - **Unsupported TypeScript in `<script lang="ts">`**: `wmake` performs pure type-stripping without a JS compiler. Avoid `enum`, `namespace`, and constructor parameter properties in inline `<script lang="ts">` blocks (or bundle full TS via `package.json` `wmake:post`).

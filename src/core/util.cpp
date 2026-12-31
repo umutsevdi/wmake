@@ -1,6 +1,9 @@
 #include "core/util.h"
 #include "wmake.h"
 
+#include <array>
+#include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -358,6 +361,342 @@ std::expected<void, std::string> validate_route_frontmatter(
         }
     }
     return { };
+}
+
+namespace {
+
+    constexpr std::array<std::string_view, 12> SHORT_MONTHS = {
+        "Jan",
+        "Feb",
+        "Mar",
+        "Apr",
+        "May",
+        "Jun",
+        "Jul",
+        "Aug",
+        "Sep",
+        "Oct",
+        "Nov",
+        "Dec",
+    };
+
+    constexpr std::array<std::string_view, 12> LONG_MONTHS = {
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    };
+
+    constexpr std::array<std::string_view, 7> SHORT_WEEKDAYS = {
+        "Sun",
+        "Mon",
+        "Tue",
+        "Wed",
+        "Thu",
+        "Fri",
+        "Sat",
+    };
+
+    constexpr std::array<std::string_view, 7> LONG_WEEKDAYS = {
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    };
+
+    bool parse_fixed_uint(
+        std::string_view sv, std::size_t pos, std::size_t len, unsigned& out)
+    {
+        if (pos + len > sv.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < len; ++i) {
+            const char ch = sv[pos + i];
+            if (ch < '0' || ch > '9') {
+                return false;
+            }
+        }
+        unsigned val = 0;
+        const auto [ptr, ec]
+            = std::from_chars(sv.data() + pos, sv.data() + pos + len, val);
+        if (ec != std::errc { } || ptr != sv.data() + pos + len) {
+            return false;
+        }
+        out = val;
+        return true;
+    }
+
+    struct ParsedDateTime {
+        int year           = 0;
+        unsigned month     = 0;
+        unsigned day       = 0;
+        unsigned weekday   = 0; // 0 = Sun .. 6 = Sat
+        unsigned hour      = 0;
+        unsigned minute    = 0;
+        unsigned second    = 0;
+        int tz_offset_mins = 0;
+    };
+
+    std::expected<ParsedDateTime, std::string> parse_iso_datetime(
+        std::string_view raw)
+    {
+        const std::string_view sv = trim_sv(raw);
+        unsigned y                = 0;
+        unsigned m                = 0;
+        unsigned d                = 0;
+        if (sv.size() < 10 || sv[4] != '-' || sv[7] != '-'
+            || !parse_fixed_uint(sv, 0, 4, y) || !parse_fixed_uint(sv, 5, 2, m)
+            || !parse_fixed_uint(sv, 8, 2, d)) {
+            return std::unexpected(
+                std::format("Invalid date '{}': expected ISO-8601 format (e.g. "
+                            "YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ).",
+                    sv));
+        }
+
+        const std::chrono::year_month_day ymd {
+            std::chrono::year(static_cast<int>(y)),
+            std::chrono::month(m),
+            std::chrono::day(d),
+        };
+        if (!ymd.ok()) {
+            return std::unexpected(
+                std::format("Invalid calendar date '{}'.", sv));
+        }
+
+        unsigned hh     = 0;
+        unsigned mm     = 0;
+        unsigned ss     = 0;
+        int tz_mins     = 0;
+        std::size_t pos = 10;
+
+        if (pos < sv.size()) {
+            if (sv[pos] != 'T' && sv[pos] != 't' && sv[pos] != ' ') {
+                return std::unexpected(std::format(
+                    "Invalid date '{}': unexpected trailing characters.", sv));
+            }
+            ++pos;
+            if (pos + 5 > sv.size() || sv[pos + 2] != ':'
+                || !parse_fixed_uint(sv, pos, 2, hh)
+                || !parse_fixed_uint(sv, pos + 3, 2, mm)) {
+                return std::unexpected(
+                    std::format("Invalid time component in date '{}'.", sv));
+            }
+            pos += 5;
+
+            if (pos < sv.size() && sv[pos] == ':') {
+                ++pos;
+                if (!parse_fixed_uint(sv, pos, 2, ss)) {
+                    return std::unexpected(std::format(
+                        "Invalid seconds component in date '{}'.", sv));
+                }
+                pos += 2;
+            }
+
+            if (pos < sv.size() && (sv[pos] == '.' || sv[pos] == ',')) {
+                ++pos;
+                const std::size_t frac_start = pos;
+                while (pos < sv.size() && sv[pos] >= '0' && sv[pos] <= '9') {
+                    ++pos;
+                }
+                if (pos == frac_start) {
+                    return std::unexpected(std::format(
+                        "Invalid fractional seconds in date '{}'.", sv));
+                }
+            }
+
+            if (pos < sv.size()) {
+                if (sv[pos] == 'Z' || sv[pos] == 'z') {
+                    ++pos;
+                } else if (sv[pos] == '+' || sv[pos] == '-') {
+                    const int sign = sv[pos] == '-' ? -1 : 1;
+                    ++pos;
+                    unsigned tzh = 0;
+                    unsigned tzm = 0;
+                    if (pos + 5 <= sv.size() && sv[pos + 2] == ':'
+                        && parse_fixed_uint(sv, pos, 2, tzh)
+                        && parse_fixed_uint(sv, pos + 3, 2, tzm)) {
+                        pos += 5;
+                    } else if (pos + 4 <= sv.size()
+                        && parse_fixed_uint(sv, pos, 2, tzh)
+                        && parse_fixed_uint(sv, pos + 2, 2, tzm)) {
+                        pos += 4;
+                    } else {
+                        return std::unexpected(std::format(
+                            "Invalid timezone offset in date '{}'.", sv));
+                    }
+                    if (tzh > 23 || tzm > 59) {
+                        return std::unexpected(std::format(
+                            "Timezone offset out of range in date '{}'.", sv));
+                    }
+                    tz_mins = sign * static_cast<int>(tzh * 60 + tzm);
+                }
+            }
+
+            if (pos != sv.size()) {
+                return std::unexpected(std::format(
+                    "Invalid date '{}': unexpected trailing characters.", sv));
+            }
+            if (hh > 23 || mm > 59 || ss > 59) {
+                return std::unexpected(
+                    std::format("Time out of range in date '{}'.", sv));
+            }
+        }
+
+        const std::chrono::weekday wd { std::chrono::sys_days(ymd) };
+        return ParsedDateTime {
+            .year           = static_cast<int>(y),
+            .month          = m,
+            .day            = d,
+            .weekday        = wd.c_encoding(),
+            .hour           = hh,
+            .minute         = mm,
+            .second         = ss,
+            .tz_offset_mins = tz_mins,
+        };
+    }
+
+    ParsedDateTime to_utc_datetime(const ParsedDateTime& dt)
+    {
+        const std::chrono::year_month_day ymd {
+            std::chrono::year(dt.year),
+            std::chrono::month(dt.month),
+            std::chrono::day(dt.day),
+        };
+        const auto utc_tp = std::chrono::sys_days(ymd)
+            + std::chrono::hours(dt.hour) + std::chrono::minutes(dt.minute)
+            + std::chrono::seconds(dt.second)
+            - std::chrono::minutes(dt.tz_offset_mins);
+        const auto utc_days
+            = std::chrono::floor<std::chrono::sys_days::duration>(utc_tp);
+        const std::chrono::year_month_day uymd(utc_days);
+        const std::chrono::hh_mm_ss tod(utc_tp - utc_days);
+        const std::chrono::weekday wd(utc_days);
+
+        return ParsedDateTime {
+            .year           = static_cast<int>(uymd.year()),
+            .month          = static_cast<unsigned>(uymd.month()),
+            .day            = static_cast<unsigned>(uymd.day()),
+            .weekday        = wd.c_encoding(),
+            .hour           = static_cast<unsigned>(tod.hours().count()),
+            .minute         = static_cast<unsigned>(tod.minutes().count()),
+            .second         = static_cast<unsigned>(tod.seconds().count()),
+            .tz_offset_mins = 0,
+        };
+    }
+
+    std::expected<std::string, std::string> format_pattern(
+        const ParsedDateTime& dt, std::string_view fmt)
+    {
+        std::string out;
+        out.reserve(fmt.size() + 16);
+
+        for (std::size_t i = 0; i < fmt.size(); ++i) {
+            if (fmt[i] != '%' || i + 1 >= fmt.size()) {
+                out.push_back(fmt[i]);
+                continue;
+            }
+            ++i;
+            bool no_pad = false;
+            if (fmt[i] == '-' && i + 1 < fmt.size()) {
+                no_pad = true;
+                ++i;
+            }
+
+            if (fmt[i] == ':' && i + 1 < fmt.size() && fmt[i + 1] == 'z') {
+                ++i;
+                const char sign   = dt.tz_offset_mins < 0 ? '-' : '+';
+                const int abs_min = dt.tz_offset_mins < 0 ? -dt.tz_offset_mins
+                                                          : dt.tz_offset_mins;
+                out.append(std::format(
+                    "{}{:02d}:{:02d}", sign, abs_min / 60, abs_min % 60));
+                continue;
+            }
+
+            const unsigned h12 = (dt.hour % 12 == 0) ? 12 : (dt.hour % 12);
+            switch (fmt[i]) {
+            case '%': out.push_back('%'); break;
+            case 'Y': out.append(std::format("{:04d}", dt.year)); break;
+            case 'y':
+                out.append(std::format("{:02d}", (dt.year % 100 + 100) % 100));
+                break;
+            case 'm':
+                out.append(no_pad ? std::format("{}", dt.month)
+                                  : std::format("{:02d}", dt.month));
+                break;
+            case 'd':
+                out.append(no_pad ? std::format("{}", dt.day)
+                                  : std::format("{:02d}", dt.day));
+                break;
+            case 'b': out.append(SHORT_MONTHS[dt.month - 1]); break;
+            case 'B': out.append(LONG_MONTHS[dt.month - 1]); break;
+            case 'a': out.append(SHORT_WEEKDAYS[dt.weekday]); break;
+            case 'A': out.append(LONG_WEEKDAYS[dt.weekday]); break;
+            case 'H':
+                out.append(no_pad ? std::format("{}", dt.hour)
+                                  : std::format("{:02d}", dt.hour));
+                break;
+            case 'I':
+                out.append(no_pad ? std::format("{}", h12)
+                                  : std::format("{:02d}", h12));
+                break;
+            case 'p': out.append(dt.hour < 12 ? "AM" : "PM"); break;
+            case 'M':
+                out.append(no_pad ? std::format("{}", dt.minute)
+                                  : std::format("{:02d}", dt.minute));
+                break;
+            case 'S':
+                out.append(no_pad ? std::format("{}", dt.second)
+                                  : std::format("{:02d}", dt.second));
+                break;
+            case 'z': {
+                const char sign   = dt.tz_offset_mins < 0 ? '-' : '+';
+                const int abs_min = dt.tz_offset_mins < 0 ? -dt.tz_offset_mins
+                                                          : dt.tz_offset_mins;
+                out.append(std::format(
+                    "{}{:02d}{:02d}", sign, abs_min / 60, abs_min % 60));
+                break;
+            }
+            default:
+                return std::unexpected(
+                    std::format("Unknown date format specifier '%{}{}'.",
+                        no_pad ? "-" : "", fmt[i]));
+            }
+        }
+        return out;
+    }
+
+} // namespace
+
+std::expected<std::string, std::string> format_date(
+    std::string_view input, std::string_view fmt)
+{
+    auto parsed = parse_iso_datetime(input);
+    if (!parsed) {
+        return std::unexpected(std::move(parsed.error()));
+    }
+    if (fmt == "rfc822") {
+        const ParsedDateTime utc = to_utc_datetime(*parsed);
+        return format_pattern(utc, "%a, %d %b %Y %H:%M:%S GMT");
+    }
+    if (fmt == "iso") {
+        const ParsedDateTime utc = to_utc_datetime(*parsed);
+        return format_pattern(utc, "%Y-%m-%dT%H:%M:%SZ");
+    }
+    if (fmt == "date") {
+        return format_pattern(*parsed, "%Y-%m-%d");
+    }
+    return format_pattern(*parsed, fmt);
 }
 
 } // namespace wm

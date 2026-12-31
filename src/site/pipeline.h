@@ -143,7 +143,8 @@ struct BuildContext {
         const std::string& template_source, std::filesystem::path dst,
         RenderContext ctx, std::string note = { });
     void render_page_batch(ThreadPool& pool, const std::vector<PageFile>& pages,
-        const std::vector<MarkdownDoc>& active_docs);
+        const std::vector<MarkdownDoc>& active_docs,
+        RenderPhase phase = RENDER_MAIN);
     [[nodiscard]] std::expected<void, std::string> flush_emitted(
         bool record_for_post);
     [[nodiscard]] BuildStats into_stats();

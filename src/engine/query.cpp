@@ -111,18 +111,9 @@ namespace {
         return filter;
     }
 
-} // namespace
-
-bool eval_if_cond(IfCond cond, std::optional<std::string_view> actual,
-    std::string_view expected, std::string_view sep)
-{
-    switch (cond) {
-    case IF_COND_EXIST: return actual.has_value() && !actual->empty();
-    case IF_COND_EQ: return actual.value_or("") == expected;
-    case IF_COND_NEQ: return actual.value_or("") != expected;
-    case IF_COND_MATCH:
-        return actual.has_value() && glob_match_any(expected, *actual);
-    case IF_COND_CONTAINS: {
+    bool eval_contains(std::optional<std::string_view> actual,
+        std::string_view expected, std::string_view sep)
+    {
         if (!actual.has_value() || actual->empty()) {
             return false;
         }
@@ -135,6 +126,22 @@ bool eval_if_cond(IfCond cond, std::optional<std::string_view> actual,
         }
         return false;
     }
+
+} // namespace
+
+bool eval_if_cond(IfCond cond, std::optional<std::string_view> actual,
+    std::string_view expected, std::string_view sep)
+{
+    switch (cond) {
+    case IF_COND_EXIST: return actual.has_value() && !actual->empty();
+    case IF_COND_EQ: return actual.value_or("") == expected;
+    case IF_COND_NEQ: return actual.value_or("") != expected;
+    case IF_COND_MATCH:
+        return actual.has_value() && glob_match_any(expected, *actual);
+    case IF_COND_NMATCH:
+        return !actual.has_value() || !glob_match_any(expected, *actual);
+    case IF_COND_CONTAINS: return eval_contains(actual, expected, sep);
+    case IF_COND_NCONTAINS: return !eval_contains(actual, expected, sep);
     case IF_COND_GT:
         return actual.has_value() && !actual->empty()
             && compare_if_values(*actual, expected) > 0;
@@ -317,8 +324,9 @@ std::expected<IterFilter, std::string> parse_iter_filter(TSNode open_tag,
         if (filter.cond == IF_COND_NONE) {
             return std::unexpected(format_error(loc, open_tag, source,
                 std::format("<wm-iter> has unknown cond '{}'.", *cond_val),
-                "Use cond=\"exist\", \"eq\", \"neq\", \"match\", "
-                "\"contains\", \"gt\", \"gte\", \"lt\", or \"lte\"."));
+                "Use cond=\"exist\", \"eq\", \"neq\", \"match\", \"nmatch\", "
+                "\"contains\", \"ncontains\", \"gt\", \"gte\", \"lt\", or "
+                "\"lte\"."));
         }
     } else {
         filter.cond = has_val ? IF_COND_EQ : IF_COND_EXIST;
@@ -342,7 +350,8 @@ std::vector<const MarkdownDoc*> select_iter_docs(
     const std::filesystem::path& current_dir, TSNode open_tag,
     std::string_view src, const IterFilter& filter, PaginationState pagination,
     std::optional<std::string_view> src_override, const SourceLoc* loc,
-    std::vector<std::string>* warnings, bool apply_post_ops)
+    std::vector<std::string>* warnings, bool apply_post_ops, RenderPhase phase,
+    SortMissingMode missing_mode)
 {
     std::filesystem::path base_dir = current_dir;
     const auto src_attr            = src_override.has_value()
@@ -361,8 +370,10 @@ std::vector<const MarkdownDoc*> select_iter_docs(
 
     const std::size_t max_depth = parse_size_attr(open_tag, src, "depth", 1);
 
+    const std::string_view default_accept
+        = (phase == RENDER_POST) ? "*.html" : "*.md";
     const std::string_view accept
-        = find_attribute(open_tag, src, "accept").value_or("*.md");
+        = find_attribute(open_tag, src, "accept").value_or(default_accept);
     const std::string_view ignore
         = find_attribute(open_tag, src, "ignore").value_or("");
     const std::string_view sort_attr
@@ -413,28 +424,39 @@ std::vector<const MarkdownDoc*> select_iter_docs(
         const std::string_view key_sv
             = descending ? sort_attr.substr(1) : sort_attr;
 
-        std::size_t missing = 0;
-        for (const MarkdownDoc* d : matched) {
-            const auto it = d->meta.find(key_sv);
-            if (it == d->meta.end() || it->second.empty()) {
-                ++missing;
+        if (missing_mode == MISSING_SKIP) {
+            std::erase_if(matched, [key_sv](const MarkdownDoc* d) {
+                const auto it = d->meta.find(key_sv);
+                return it == d->meta.end() || it->second.empty();
+            });
+        } else if (missing_mode == MISSING_WARN) {
+            std::size_t missing = 0;
+            for (const MarkdownDoc* d : matched) {
+                const auto it = d->meta.find(key_sv);
+                if (it == d->meta.end() || it->second.empty()) {
+                    ++missing;
+                }
+            }
+            if (missing > 0 && !matched.empty() && warnings != nullptr
+                && loc != nullptr) {
+                warnings->push_back(std::format(
+                    "{}: sort key '{}' is missing on {}/{} matched items (pass "
+                    "missing=\"last\" to silence)",
+                    format_loc(*loc, open_tag), key_sv, missing,
+                    matched.size()));
             }
         }
-        if (missing > 0 && !matched.empty() && warnings != nullptr
-            && loc != nullptr) {
-            warnings->push_back(std::format(
-                "{}: sort key '{}' is missing on {}/{} matched items",
-                format_loc(*loc, open_tag), key_sv, missing, matched.size()));
-        }
 
+        const bool missing_first = (missing_mode == MISSING_FIRST);
         std::ranges::stable_sort(matched,
-            [key_sv, descending](const MarkdownDoc* a, const MarkdownDoc* b) {
+            [key_sv, descending, missing_first](
+                const MarkdownDoc* a, const MarkdownDoc* b) {
                 const auto ita   = a->meta.find(key_sv);
                 const auto itb   = b->meta.find(key_sv);
                 const bool has_a = ita != a->meta.end() && !ita->second.empty();
                 const bool has_b = itb != b->meta.end() && !itb->second.empty();
                 if (has_a != has_b) {
-                    return has_a;
+                    return missing_first ? !has_a : has_a;
                 }
                 if (!has_a) {
                     return false;
@@ -442,6 +464,16 @@ std::vector<const MarkdownDoc*> select_iter_docs(
                 const int cmp = natural_compare(ita->second, itb->second);
                 return descending ? (cmp > 0) : (cmp < 0);
             });
+    }
+
+    if (matched.empty() && warnings != nullptr && loc != nullptr) {
+        const std::string_view phase_root
+            = (phase == RENDER_POST) ? "out/" : "src/pages/";
+        warnings->push_back(std::format(
+            "{}: <wm-iter> matched 0 items in '{}' (relative to {}, "
+            "accept='{}')",
+            format_loc(*loc, open_tag), base_dir.generic_string(), phase_root,
+            accept));
     }
 
     const std::size_t limit = parse_size_attr(open_tag, src, "limit", 0);
@@ -574,6 +606,13 @@ PaginationSpec inspect_pagination(
                 if (per_page > 0) {
                     const IterFilter filter
                         = parse_static_iter_filter(info.open_tag, html);
+                    const auto missing_attr
+                        = find_attribute(info.open_tag, html, "missing");
+                    const SortMissingMode missing_mode
+                        = missing_attr.has_value()
+                        ? classify_missing_mode(*missing_attr)
+                              .value_or(MISSING_WARN)
+                        : MISSING_WARN;
                     const auto group_attr
                         = find_attribute(info.open_tag, html, "group");
                     if (group_attr.has_value() && !group_attr->empty()) {
@@ -582,7 +621,8 @@ PaginationSpec inspect_pagination(
                                   .value_or(",");
                         const auto docs_matched = select_iter_docs(ctx.docs,
                             ctx.current_dir, info.open_tag, html, filter, { },
-                            std::nullopt, nullptr, nullptr, false);
+                            std::nullopt, nullptr, nullptr, false, ctx.phase,
+                            missing_mode);
                         const auto groups       = group_iter_docs(docs_matched,
                             *group_attr, sep, "",
                             parse_size_attr(info.open_tag, html, "limit", 0),
@@ -591,7 +631,9 @@ PaginationSpec inspect_pagination(
                         spec.total_items        = groups.size();
                     } else {
                         const auto all   = select_iter_docs(ctx.docs,
-                            ctx.current_dir, info.open_tag, html, filter, { });
+                            ctx.current_dir, info.open_tag, html, filter, { },
+                            std::nullopt, nullptr, nullptr, true, ctx.phase,
+                            missing_mode);
                         spec.per_page    = per_page;
                         spec.total_items = all.size();
                     }

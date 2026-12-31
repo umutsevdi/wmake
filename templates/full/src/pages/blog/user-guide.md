@@ -13,6 +13,7 @@ Every `wmake` project uses the same layout:
 
 ```text
 my-site/
+├── .env                        # Site-level build variables (SITE_TITLE, SITE_URL, ...)
 ├── static/                     # Copied verbatim to out/static/
 │   └── css/style.css           #   -> /static/css/style.css
 ├── package.json                # Optional: npm dependencies and build hooks
@@ -94,7 +95,7 @@ When `wmake` builds `out/about/index.html`:
 ### Component Behavior
 
 - **Paths**: `src` is relative to `src/comp/`. Leading `/` and `.html` are optional (`src="/base.html"`, `src="base.html"`, and `src="/base"` all resolve to `src/comp/base.html`).
-- **Tags inside attributes**: You can nest `<wm-meta>`, `<wm-getenv>`, `<wm-if>`, or `<wm-iter>` inside quoted HTML attributes and component args (alternate quotes, e.g. `title="<wm-if cond='exist' key='title'><wm-meta key='title' /><wm-else>Untitled</wm-else></wm-if>"`). They evaluate in the caller's scope before entering the component.
+- **Tags inside attributes**: You can nest `<wm-meta>`, `<wm-getenv>`, `<wm-if>`, or `<wm-iter>` inside quoted HTML attributes and component args (alternate quotes, e.g. `title="<wm-if cond='exist' key='title'><wm-meta key='title' /><wm-else>Untitled</wm-else></wm-if>"`, or escape inner quotes as `\"` / `\'`). They evaluate in the caller's scope before entering the component.
 - **Slot scoping**: Body content passed to `<wm-comp-body />` keeps the caller's scope. If `outer` passes `<wm-meta key="title" />` into `inner`'s body, it reads `outer`'s `title`, not `inner`'s.
 - **HTML/XML escaping**: In `.html` and `.xml` outputs, `<wm-meta>` escapes `&`, `<`, `>`, `"`, and `'` automatically so quotes in a title do not break attributes or XML. Pass `raw="true"` to insert unescaped HTML.
 - **Named slots**: A layout can define extra slots with `<wm-comp-body name="head" />`, and callers fill them with `<wm-slot name="head">...</wm-slot>` (for example, page-specific `<link>` or `<meta>` tags).
@@ -162,6 +163,7 @@ Create `src/pages/blog/[each].html` in the same folder as your `.md` files (or a
 `<wm-md />` inserts the rendered Markdown HTML. `<wm-meta>` reads both component arguments and page metadata:
 - Inside a component, component arguments take precedence over page metadata (`comp` first, then `page`).
 - Add `type="page"` or `type="comp"` to read one source explicitly (e.g. `<wm-meta key="title" type="page" />`).
+- Format ISO-8601 dates with `format="..."` using presets (`rfc822`, `iso`, `date`) or `strftime` tokens (e.g. `<wm-meta key="date" format="%b %-d, %Y" />` or `<wm-meta key="date" format="rfc822" />`).
 
 ### 3. Index pages (`[list].html` and `<wm-iter>`)
 
@@ -213,11 +215,12 @@ Scan nested subdirectories (e.g. `src/pages/blog/2026/*.md`):
 | `src` | `.` | Starting folder for `files`, or local file / `http(s)://` URL for `type="json"` (optional when nested inside an outer JSON loop) |
 | `key` | *(root)* | For `type="split"`: metadata key to split; for `type="json"`: dotted path to an array (e.g. `assets` or `data.items`) |
 | `depth` | `1` | `1` = same folder, `2` = one subdir level deep, `0` = unlimited |
-| `accept` | `*.md` | Comma-separated glob patterns (`*`, `?`) to include |
+| `accept` | `*.md` (`*.html` in `[post]`) | Comma-separated glob patterns (`*`, `?`) to include |
 | `ignore` | *(empty)* | Comma-separated glob patterns to exclude |
-| `where` / `cond` / `value` | *(off)* | Filter matched items before `group`, `sort`, `limit`, and `paginate` using `<wm-if>`'s `cond` operators (`exist`, `eq`, `neq`, `match`, `contains`, `gt`, `gte`, `lt`, `lte`; `cond` defaults to `eq` when `value` is given, `exist` when omitted) |
+| `where` / `cond` / `value` | *(off)* | Filter matched items before `group`, `sort`, `limit`, and `paginate` using `<wm-if>`'s `cond` operators (`exist`, `eq`, `neq`, `match`, `nmatch`, `contains`, `ncontains`, `gt`, `gte`, `lt`, `lte`; `cond` defaults to `eq` when `value` is given, `exist` when omitted) |
 | `group` / `sep` | *(off)* / `,` | Reduce matched files into unique values of any frontmatter key (`value`, `slug`, `item_count`); pass `sep=""` for unsplit strings |
-| `sort` | *(path asc)* | Natural-sorted key ascending (`order`, `date`) or descending (`-date`); warns when items lack the key |
+| `sort` / `missing` | *(path asc)* / `warn` | Natural-sorted key ascending (`order`, `date`) or descending (`-date`). `missing` handles items lacking the key: `warn` (default), `last`, `first`, or `skip` |
+| `cached` | `0` | For `type="json"` with `http(s)://` URLs: cache response in `.wmake-cache/` for `N` seconds |
 | `limit` | *(unlimited)* | Maximum items to emit (applied after `sort`) |
 | `paginate` | *(off)* | On `[list].html`, splits items across `/blog/`, `/blog/2/`, ... and exposes `page_num`, `page_count`, `prev_page_url`, and `next_page_url` |
 
@@ -289,29 +292,32 @@ To silence a warning for an optional key, pass `default="..."` or wrap it in `<w
 ```
 
 - **`type`**: optional (defaults to `comp` then `page`, matching `<wm-meta>`), or explicitly `page`, `comp`, `env`, or `slot` (omit `key` to test the default `<wm-comp-body />` slot).
-- **`cond`**: `exist`, `eq`, `neq`, `match` (comma-separated glob patterns), `contains` (exact comma-separated item/slug match), `gt`, `gte`, `lt`, or `lte` (numeric/natural compare).
+- **`cond`**: `exist`, `eq`, `neq`, `match`, `nmatch` (comma-separated glob patterns), `contains`, `ncontains` (exact comma-separated item/slug match), `gt`, `gte`, `lt`, or `lte` (numeric/natural compare). Negated conditions (`neq`, `nmatch`, `ncontains`) warn when the tested key is missing.
 
 ### `<wm-getenv>`
 
 Reads an OS environment variable at build time, falling back to a root `.env` file if present (OS variables take precedence):
 
 ```html
-<link rel="canonical" href="<wm-getenv key='SITE_URL' default='https://example.com' /><wm-meta key='url' />">
+<link rel="canonical" href="<wm-getenv key='SITE_URL' /><wm-meta key='url' />">
 ```
 
 ### `<wm-fetch>`
 
-Injects a local file (relative to the site root) or a remote `http://`/`https://` URL at build time:
+Injects a local file (relative to the project root) or a remote `http://`/`https://` URL at build time:
 
 ```html
 <!-- Inline a local SVG file verbatim -->
 <wm-fetch src="static/logo.svg" />
 
-<!-- Pull a shared robots.txt with an offline fallback -->
-<wm-fetch src="https://example.com/shared/robots.txt" default="User-agent: *" />
+<!-- Include a Markdown file without its YAML frontmatter -->
+<wm-fetch src="content/resume.md" strip="frontmatter" />
+
+<!-- Pull a shared robots.txt, cached for 1 hour, with an offline fallback -->
+<wm-fetch src="https://example.com/shared/robots.txt" cached="3600" default="User-agent: *" />
 ```
 
-Content is inserted verbatim by default; add `escape="true"` to HTML-escape it.
+Content is inserted verbatim by default; add `escape="true"` to HTML-escape it, `strip="frontmatter"` to drop leading `---` YAML frontmatter, and `cached="<seconds>"` to cache remote responses in `.wmake-cache/`. Pass `--offline` to `wmake build` or `wmake serve` to serve cached responses without hitting the network.
 
 ## Build Phases (`[pre]` and `[post]`)
 
@@ -319,7 +325,7 @@ Content is inserted verbatim by default; add `escape="true"` to HTML-escape it.
 
 1. **`[pre]` phase**: Files named `<name>[pre].<ext>` run first, and `<wm-iter>` iterates source files in `src/pages/`.
 2. **Main phase**: Copies `static/` and renders regular `.html`, `[each].html`, and `[list].html` pages (plus any files emitted via `<wm-emit>`).
-3. **`[post]` phase**: Files named `<name>[post].<ext>` run last, strip `[post]` from the output filename, and `<wm-iter>` iterates generated files in `out/` (preserving frontmatter metadata on Markdown-generated HTML pages).
+3. **`[post]` phase**: Files named `<name>[post].<ext>` run last, strip `[post]` from the output filename, and `<wm-iter>` iterates generated files in `out/` (defaulting to `accept="*.html"`). Each artifact exposes `url` and `slug`, plus preserved frontmatter and computed keys on `.html` pages (`word_count`, `reading_time`, `page_num`, etc.).
 
 This lets you generate `sitemap.xml` and `rss.xml` directly as templates:
 
@@ -328,9 +334,9 @@ This lets you generate `sitemap.xml` and `rss.xml` directly as templates:
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-<wm-iter src="." depth="0" accept="*.html">
+<wm-iter src="." depth="0">
   <url>
-    <loc>https://example.com<wm-meta key="url" /></loc>
+    <loc><wm-getenv key="SITE_URL" /><wm-meta key="url" /></loc>
   </url>
 </wm-iter>
 </urlset>
@@ -342,13 +348,14 @@ This lets you generate `sitemap.xml` and `rss.xml` directly as templates:
 <?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
 <channel>
-  <title>My Site</title>
-  <link>https://example.com</link>
-<wm-iter src="blog" depth="1" accept="*.html" ignore="index.html" sort="-date">
+  <title><wm-getenv key="SITE_TITLE" /></title>
+  <link><wm-getenv key="SITE_URL" /></link>
+<wm-iter src="blog" depth="1" ignore="index.html" sort="-date">
   <item>
     <title><wm-meta key="title" /></title>
-    <link>https://example.com<wm-meta key="url" /></link>
+    <link><wm-getenv key="SITE_URL" /><wm-meta key="url" /></link>
     <description><wm-meta key="desc" default="" /></description>
+    <wm-if cond="exist" key="date"><pubDate><wm-meta key="date" format="rfc822" /></pubDate></wm-if>
   </item>
 </wm-iter>
 </channel>
@@ -380,7 +387,7 @@ Run `wmake serve` during development:
 - Displays a status pill in the bottom-left corner of the page (green = ready, yellow = warnings, red = error console opens automatically with `file:line:col`, gray = disconnected; server restarts reload the tab).
 - Press `r` in the terminal to trigger a manual rebuild, or `Ctrl+C` to exit.
 
-Run `wmake build` for production. It sets `WMAKE_MODE=build` (enabling CSS/JS minification in the `full` template), skips drafts unless `--drafts` is passed, and prunes stale files from `out/`.
+Run `wmake build` for production. It sets `WMAKE_MODE=build` (enabling CSS/JS minification in the `full` template), skips drafts unless `--drafts` is passed, defaults `-o` to `<input>/out`, supports `--offline` to use `.wmake-cache/` without network requests, and prunes stale files from `out/`.
 
 ## Tag Reference
 
@@ -388,13 +395,13 @@ Run `wmake build` for production. It sets `WMAKE_MODE=build` (enabling CSS/JS mi
 | --- | --- |
 | `<wm-md />` | Insert rendered Markdown HTML (with heading `id`s) |
 | `<wm-toc [min="2"] [max="4"] />` | Insert table of contents from Markdown headings |
-| `<wm-meta key="..." [type="comp\|page"] [default="..."] [raw="true"] />` | Insert component or page metadata |
+| `<wm-meta key="..." [type="comp\|page"] [default="..."] [raw="true"] [format="..."] />` | Insert component or page metadata (optional date formatting) |
 | `<wm-comp src="..." [arg="..."]>...</wm-comp>` | Invoke a component or layout from `src/comp/` |
 | `<wm-comp-body [name="..."] />` | Insert caller's default or named slot inside a component |
 | `<wm-slot name="...">...</wm-slot>` | Fill a named slot inside `<wm-comp>` |
-| `<wm-iter [type="files\|split\|json"] [src] [key] [depth] [accept] [ignore] [where] [cond] [value] [group] [sep] [sort] [limit] [paginate]>...</wm-iter>` | Repeat block per file, grouped value, delimited item, or JSON array item |
+| `<wm-iter [type="files\|split\|json"] [src] [key] [depth] [accept] [ignore] [where] [cond] [value] [group] [sep] [sort] [missing] [limit] [paginate] [cached]>...</wm-iter>` | Repeat block per file, grouped value, delimited item, or JSON array item |
 | `<wm-emit slug="..."\|path="...">...</wm-emit>` | Emit rendered body as a standalone file in `out/` |
-| `<wm-if cond="exist\|eq\|neq\|match\|contains\|gt\|gte\|lt\|lte" [type="page\|comp\|env\|slot"] [key="..."] [value="..."]>` | Conditional block |
+| `<wm-if cond="exist\|eq\|neq\|match\|nmatch\|contains\|ncontains\|gt\|gte\|lt\|lte" [type="page\|comp\|env\|slot"] [key="..."] [value="..."]>` | Conditional block |
 | `<wm-else>...</wm-else>` | Optional fallback inside `<wm-if>` |
 | `<wm-getenv key="..." [default="..."] [raw="true"] />` | Insert OS or `.env` environment variable |
-| `<wm-fetch src="..." [default="..."] [escape="true"] />` | Inject local file or HTTP(S) URL at build time |
+| `<wm-fetch src="..." [default="..."] [escape="true"] [strip="frontmatter"] [cached="3600"] />` | Inject local file or HTTP(S) URL at build time |

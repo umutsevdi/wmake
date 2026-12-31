@@ -39,10 +39,11 @@ namespace {
             return res;
         }
 
-        const auto key       = find_attribute(open_tag, src, "key");
-        const auto type_attr = find_attribute(open_tag, src, "type");
-        const auto fallback  = find_attribute(open_tag, src, "default");
-        const auto raw_attr  = find_attribute(open_tag, src, "raw");
+        const auto key         = find_attribute(open_tag, src, "key");
+        const auto type_attr   = find_attribute(open_tag, src, "type");
+        const auto fallback    = find_attribute(open_tag, src, "default");
+        const auto raw_attr    = find_attribute(open_tag, src, "raw");
+        const auto format_attr = find_attribute(open_tag, src, "format");
 
         if (!key.has_value() || key->empty()) {
             return std::unexpected(format_error(loc, open_tag, src,
@@ -61,36 +62,54 @@ namespace {
         const EscapeMode effective_mode
             = (raw_attr.has_value() && *raw_attr == "true") ? ESCAPE_NONE
                                                             : mode;
-        bool emitted = false;
 
+        std::optional<std::string_view> resolved_val;
         const bool check_comp = !type_attr.has_value() || *type_attr == "comp";
         const bool check_page = !type_attr.has_value() || *type_attr == "page";
 
         if (check_comp) {
             if (const auto it = scope.comp_meta.find(*key);
                 it != scope.comp_meta.end()) {
-                append_escaped(out, it->second, effective_mode);
-                emitted = true;
+                resolved_val = it->second;
             }
         }
-        if (!emitted && check_page && scope.active_doc != nullptr) {
+        if (!resolved_val.has_value() && check_page
+            && scope.active_doc != nullptr) {
             if (const auto it = scope.active_doc->meta.find(*key);
                 it != scope.active_doc->meta.end()) {
-                append_escaped(out, it->second, effective_mode);
-                emitted = true;
+                resolved_val = it->second;
             }
         }
 
-        if (!emitted) {
+        if (!resolved_val.has_value()) {
             if (fallback.has_value()) {
-                append_escaped(out, *fallback, effective_mode);
-            } else if (warnings != nullptr) {
-                warnings->push_back(format_loc(loc, open_tag) + ": meta key '"
-                    + std::string(*key)
-                    + "' is not set (add default=\"...\" or guard with "
-                      "<wm-if>)");
+                resolved_val = *fallback;
+            } else {
+                if (warnings != nullptr) {
+                    warnings->push_back(format_loc(loc, open_tag)
+                        + ": meta key '" + std::string(*key)
+                        + "' is not set (add default=\"...\" or guard with "
+                          "<wm-if>)");
+                }
+                return { };
             }
         }
+
+        if (format_attr.has_value() && !format_attr->empty()
+            && !resolved_val->empty()) {
+            auto formatted = format_date(*resolved_val, *format_attr);
+            if (!formatted) {
+                return std::unexpected(format_error(loc, open_tag, src,
+                    std::format("<wm-meta key=\"{}\" format=\"{}\">: {}", *key,
+                        *format_attr, formatted.error()),
+                    "Provide an ISO-8601 date (e.g. 2026-01-15) and strftime "
+                    "tokens or presets 'rfc822', 'iso', 'date'."));
+            }
+            append_escaped(out, *formatted, effective_mode);
+            return { };
+        }
+
+        append_escaped(out, *resolved_val, effective_mode);
         return { };
     }
 
@@ -204,7 +223,7 @@ RenderFrame make_frame(std::string source, std::size_t scope_id,
     EscapeMode escape_mode, FrameScope asset_scope)
 {
     RenderFrame frame;
-    frame.source      = std::move(source);
+    frame.source      = mask_escaped_wm_attr_quotes(std::move(source));
     frame.file_name   = std::move(file_name);
     frame.base_line   = base_line;
     frame.scope_id    = scope_id;
@@ -271,8 +290,8 @@ std::expected<void, std::string> TemplateVm::eval_attrs_then(
     std::vector<std::pair<std::string, std::string>> dynamic_attrs;
     for (const TagAttribute& attr : attrs) {
         if (attr.value.contains(WM_TAG_PREFIX)) {
-            dynamic_attrs.emplace_back(
-                std::string(attr.name), std::string(attr.value));
+            dynamic_attrs.emplace_back(std::string(attr.name),
+                unmask_escaped_wm_attr_quotes(attr.value));
         } else {
             local_resolved.entries.emplace_back(
                 std::string(attr.name), std::string(attr.value));
@@ -331,8 +350,9 @@ std::expected<void, std::string> TemplateVm::finish_if(TSNode node,
             ? "<wm-if> is missing the required 'cond' attribute."
             : std::format("<wm-if> has unknown cond '{}'.", *cond_attr);
         return std::unexpected(format_error(loc, info.open_tag, source, msg,
-            "Use cond=\"exist\", \"eq\", \"neq\", \"match\", "
-            "\"contains\", \"gt\", \"gte\", \"lt\", or \"lte\"."));
+            "Use cond=\"exist\", \"eq\", \"neq\", \"match\", \"nmatch\", "
+            "\"contains\", \"ncontains\", \"gt\", \"gte\", \"lt\", or "
+            "\"lte\"."));
     }
     if (if_type == IF_TYPE_NONE) {
         return std::unexpected(format_error(loc, info.open_tag, source,
@@ -370,6 +390,16 @@ std::expected<void, std::string> TemplateVm::finish_if(TSNode node,
     const std::optional<std::string_view> actual_sv = actual.has_value()
         ? std::optional<std::string_view>(*actual)
         : std::nullopt;
+    if (!actual.has_value() && if_type != IF_TYPE_SLOT
+        && (if_cond == IF_COND_NEQ || if_cond == IF_COND_NMATCH
+            || if_cond == IF_COND_NCONTAINS)
+        && m_ctx.warnings != nullptr) {
+        m_ctx.warnings->push_back(std::format(
+            "{}: <wm-if cond=\"{}\"> key '{}' is not set and evaluates to true "
+            "(guard with <wm-if cond=\"exist\" key=\"{}\">)",
+            format_loc(loc, info.open_tag), cond_attr.value_or(""), key_sv,
+            key_sv));
+    }
     const bool matched = eval_if_cond(if_cond, actual_sv, expected);
 
     if (!info.close_tag.has_value()) {
@@ -646,12 +676,18 @@ std::expected<void, std::string> TemplateVm::finish_fetch(
 
     const auto fallback   = find_attribute(info.open_tag, source, "default");
     const auto esc_attr   = find_attribute(info.open_tag, source, "escape");
+    const auto strip_attr = find_attribute(info.open_tag, source, "strip");
+    const auto cached_res = validate_uint_attr(info.open_tag, source, loc,
+        "wm-fetch", "cached", 0, std::size_t { 315360000 }, 0);
+    if (!cached_res) {
+        return std::unexpected(cached_res.error());
+    }
     const EscapeMode mode = (esc_attr.has_value() && *esc_attr == "true")
         ? ESCAPE_HTML
         : ESCAPE_NONE;
 
-    auto fetched = load_resource_text(
-        *src_val, m_ctx.input_dir, loc, info.open_tag, source, "wm-fetch");
+    auto fetched = load_resource_text(*src_val, m_ctx.input_dir, loc,
+        info.open_tag, source, "wm-fetch", *cached_res, m_ctx.offline);
 
     if (!fetched) {
         if (fetched.error().contains("escapes the site root directory")) {
@@ -668,7 +704,12 @@ std::expected<void, std::string> TemplateVm::finish_fetch(
             "fallback."));
     }
 
-    append_escaped(out(), *fetched, mode);
+    std::string_view body = *fetched;
+    if (strip_attr.has_value() && *strip_attr == "frontmatter") {
+        body = parse_frontmatter(body).body;
+    }
+
+    append_escaped(out(), body, mode);
     return { };
 }
 
@@ -687,6 +728,13 @@ std::expected<void, std::string> TemplateVm::handle_fetch(
         = validate_bool_attr(info.open_tag, source, loc, "wm-fetch", "escape");
         !res) {
         return res;
+    }
+    if (const auto strip_attr = find_attribute(info.open_tag, source, "strip");
+        strip_attr.has_value() && *strip_attr != "frontmatter") {
+        return std::unexpected(format_error(loc, info.open_tag, source,
+            std::format(
+                "Invalid value '{}' for 'strip' on <wm-fetch>.", *strip_attr),
+            "Expected strip=\"frontmatter\"."));
     }
     return eval_attrs_then(frame_idx, info.open_tag,
         [this, info, frame_idx](const EvalAttrs& resolved) {
@@ -934,9 +982,10 @@ std::expected<std::string, std::string> TemplateVm::run()
                         std::format("Unclosed <{}> tag inside attribute value "
                                     "(likely a quote collision).",
                             *bad_tag),
-                        std::format("Use single quotes inside double-quoted "
-                                    "attributes (or vice versa), e.g. "
-                                    "attr=\"...<{} ...>...\".",
+                        std::format(
+                            "Use single quotes inside double-quoted "
+                            "attributes (or escape inner quotes as \\\" "
+                            "/ \\'), e.g. attr=\"...<{} ...>...\".",
                             *bad_tag)));
                 }
                 flush_verbatim(frame, start);
@@ -947,7 +996,7 @@ std::expected<std::string, std::string> TemplateVm::run()
                 const std::size_t scope_id   = frame.scope_id;
                 const std::string file_name  = frame.file_name;
                 const EscapeMode escape_mode = frame.escape_mode;
-                std::string inner_str(inner);
+                std::string inner_str = unmask_escaped_wm_attr_quotes(inner);
                 out().push_back(quote);
                 m_frames.push_back(make_frame(std::move(inner_str), scope_id,
                     file_name, bl, quote, escape_mode));

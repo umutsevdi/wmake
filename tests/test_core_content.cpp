@@ -200,3 +200,39 @@ TEST_CASE("strip_typescript removes types and rejects runtime TS constructs")
         "class Box { constructor(public value: number) {} }\n")
             .has_value());
 }
+
+TEST_CASE("format_date parses ISO-8601 dates, offsets, presets, and tokens")
+{
+    const auto d1 = wm::format_date("2024-01-30", "%b %-d, %Y");
+    REQUIRE(d1.has_value());
+    CHECK(*d1 == "Jan 30, 2024");
+
+    const auto d2 = wm::format_date("2024-01-05", "%A, %B %-d, %Y (%-m/%d/%y)");
+    REQUIRE(d2.has_value());
+    CHECK(*d2 == "Friday, January 5, 2024 (1/05/24)");
+
+    const auto rfc1 = wm::format_date("2024-01-30", "rfc822");
+    REQUIRE(rfc1.has_value());
+    CHECK(*rfc1 == "Tue, 30 Jan 2024 00:00:00 GMT");
+
+    const auto rfc2 = wm::format_date("2024-01-30T00:00:00+03:00", "rfc822");
+    REQUIRE(rfc2.has_value());
+    CHECK(*rfc2 == "Mon, 29 Jan 2024 21:00:00 GMT");
+
+    const auto civil = wm::format_date(
+        "2024-01-30T15:04:05+03:00", "%b %-d, %Y %I:%M %p %:z");
+    REQUIRE(civil.has_value());
+    CHECK(*civil == "Jan 30, 2024 03:04 PM +03:00");
+
+    const auto iso = wm::format_date("2024-01-29T21:00:00.000Z", "iso");
+    REQUIRE(iso.has_value());
+    CHECK(*iso == "2024-01-29T21:00:00Z");
+
+    const auto date_only = wm::format_date("2024-01-29T21:00:00Z", "date");
+    REQUIRE(date_only.has_value());
+    CHECK(*date_only == "2024-01-29");
+
+    CHECK_FALSE(wm::format_date("2024-02-30", "%Y").has_value());
+    CHECK_FALSE(wm::format_date("not-a-date", "rfc822").has_value());
+    CHECK_FALSE(wm::format_date("2024-01-30", "%Q").has_value());
+}

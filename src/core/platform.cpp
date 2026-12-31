@@ -19,13 +19,17 @@
 #endif
 
 #include <array>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <expected>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <ios>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <print>
 #include <sstream>
@@ -606,6 +610,96 @@ std::expected<std::string, std::string> fetch_url(std::string_view url)
     }
 
     return std::unexpected("Unsupported URL scheme: " + std::string(url));
+}
+
+namespace {
+
+    std::string hash_cache_key(std::string_view url)
+    {
+        std::uint64_t h1 = 14695981039346656037ULL;
+        std::uint64_t h2 = 1099511628211ULL ^ 0x9e3779b97f4a7c15ULL;
+        for (const unsigned char ch : url) {
+            h1 ^= ch;
+            h1 *= 1099511628211ULL;
+            h2 ^= static_cast<std::uint64_t>(ch) + 0x9e3779b97f4a7c15ULL
+                + (h2 << 6) + (h2 >> 2);
+        }
+        return std::format("{:016x}{:016x}", h1, h2);
+    }
+
+    std::shared_ptr<std::mutex> cache_mutex_for(const std::string& key)
+    {
+        static std::mutex g_table_mutex;
+        static StringMap<std::shared_ptr<std::mutex>> g_key_mutexes;
+        std::scoped_lock lock(g_table_mutex);
+        auto& ptr = g_key_mutexes[key];
+        if (!ptr) {
+            ptr = std::make_shared<std::mutex>();
+        }
+        return ptr;
+    }
+
+} // namespace
+
+std::expected<std::string, std::string> fetch_url_cached(std::string_view url,
+    const std::filesystem::path& cache_dir, std::size_t max_age_seconds,
+    bool offline)
+{
+    if (!offline && max_age_seconds == 0) {
+        return fetch_url(url);
+    }
+
+    const std::string key             = hash_cache_key(url);
+    const std::filesystem::path entry = cache_dir / (key + ".cache");
+    const auto entry_mtx              = cache_mutex_for(entry.string());
+    std::scoped_lock lock(*entry_mtx);
+
+    std::error_code ec;
+    const bool has_file = std::filesystem::exists(entry, ec)
+        && std::filesystem::is_regular_file(entry, ec);
+
+    if (offline) {
+        if (has_file) {
+            return read_file(entry);
+        }
+        return std::unexpected(
+            std::format("Offline mode: no cached response for '{}' in '{}'.",
+                url, cache_dir.string()));
+    }
+
+    if (has_file) {
+        const auto mtime = std::filesystem::last_write_time(entry, ec);
+        if (!ec) {
+            const auto now = std::filesystem::file_time_type::clock::now();
+            const auto age = now >= mtime
+                ? std::chrono::duration_cast<std::chrono::seconds>(now - mtime)
+                : std::chrono::seconds { 0 };
+            if (age.count() < static_cast<std::int64_t>(max_age_seconds)) {
+                auto cached = read_file(entry);
+                if (cached.has_value()) {
+                    return cached;
+                }
+            }
+        }
+    }
+
+    auto fetched = fetch_url(url);
+    if (!fetched) {
+        return fetched;
+    }
+
+    const auto tmp = cache_dir / (key + ".tmp");
+    if (write_file(tmp, *fetched).has_value()) {
+        std::filesystem::rename(tmp, entry, ec);
+        if (ec) {
+            ec.clear();
+            if (!write_file(entry, *fetched).has_value()) {
+                ec.clear();
+            }
+            std::filesystem::remove(tmp, ec);
+        }
+    }
+    return fetched;
 }
 
 } // namespace wm

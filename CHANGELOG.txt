@@ -1,0 +1,33 @@
+```
+AUTHOR:           Umut Sevdi <mail@umutsevdi.com>
+SOURCE CODE:      <https://github.com/umutsevdi/wmake>
+RELEASES:         <https://github.com/umutsevdi/wmake/releases>
+ISSUES & SUPPORT: <https://github.com/umutsevdi/wmake/issues>
+```
+
+CHANGELOG
+-------------------------------------------------------------------------------
+0.2.0 - 2026-12-31
+-------------------------------------------------------------------------------
+- Added build-time syntax highlighting for 26 languages.
+- Added scoping for stylesheets and scripts. Scripts follow astraJS syntax ( `<script scoped>`, `<script inline>`,`<script lang="ts">`.
+- Introduced `wm-emit`, which allows file generation within loops.
+- Added filters and conditions to `wm-iter`. Introduced type based iteration.
+- Added date formatting via `<wm-meta key="..." format="..." />`.
+- Added root `.env` autoloading for `<wm-getenv>`, `<wm-if type="env">`, and
+npm hooks (`wmake:pre` / `wmake:post`), watched automatically by `wmake serve`.
+- Added `.html` page frontmatter, `slug:`.
+- Improved `<wm-iter>`: added loop metadata (`index`, `index1`, `first`,
+`last`, `count`), natural sorting with `missing="warn|last|first|skip"`,
+zero-match warnings with resolved paths, and default `accept="*.html"` during
+the `[post]` phase so feeds no longer come out silently empty.
+- Expanded capabilities of `<wm-if>`.
+- Added `<wm-fetch strip="frontmatter">`, per-URL response caching via
+`cached="<seconds>"`.
+- Updated starter `base.html` templates with `canonical`, Open Graph (`og:*`),
+and Twitter Card meta tags, formatted post dates, and RFC 822 RSS `<pubDate>`.
+
+-------------------------------------------------------------------------------
+0.1.0 - 2026-12-28
+-------------------------------------------------------------------------------
+- Initial release of `wmake`.

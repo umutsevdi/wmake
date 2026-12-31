@@ -125,12 +125,36 @@ namespace {
         const std::size_t max_num = loc.base_line + last_row + 1;
         const std::size_t width   = std::to_string(max_num).size();
 
+        constexpr char MASK_LEAD   = '\x01';
+        constexpr char MASK_DQUOTE = '\x02';
+        constexpr char MASK_SQUOTE = '\x03';
+
+        auto restore_display = [](std::string_view line) {
+            if (!line.contains(MASK_LEAD)) {
+                return std::string(line);
+            }
+            std::string fixed;
+            fixed.reserve(line.size());
+            for (std::size_t i = 0; i < line.size(); ++i) {
+                if (line[i] == MASK_LEAD && i + 1 < line.size()
+                    && (line[i + 1] == MASK_DQUOTE
+                        || line[i + 1] == MASK_SQUOTE)) {
+                    fixed.push_back('\\');
+                    fixed.push_back(line[i + 1] == MASK_DQUOTE ? '"' : '\'');
+                    ++i;
+                } else {
+                    fixed.push_back(line[i]);
+                }
+            }
+            return fixed;
+        };
+
         std::string out;
         for (std::size_t r = first_row; r <= last_row; ++r) {
             const std::size_t display_ln = loc.base_line + r + 1;
             const bool is_err            = (r == start.row);
             out.append(std::format("\n{} {:>{}} | {}", is_err ? ">" : " ",
-                display_ln, width, lines[r]));
+                display_ln, width, restore_display(lines[r])));
 
             if (is_err) {
                 const std::string_view err_line = lines[r];
@@ -405,8 +429,8 @@ std::optional<std::string> check_subtree_attr_wm_error(
                                 "(likely a quote collision).",
                         *tag),
                     std::format("Use single quotes inside double-quoted "
-                                "attributes (or vice versa), e.g. "
-                                "attr=\"...<{} ...>...\".",
+                                "attributes (or escape inner quotes as \\\" "
+                                "/ \\'), e.g. attr=\"...<{} ...>...\".",
                         *tag));
             }
         }
@@ -551,14 +575,147 @@ std::expected<std::size_t, std::string> validate_uint_attr(TSNode open_tag,
     return parsed;
 }
 
+std::string mask_escaped_wm_attr_quotes(std::string src)
+{
+    constexpr char MASK_LEAD   = '\x01';
+    constexpr char MASK_DQUOTE = '\x02';
+    constexpr char MASK_SQUOTE = '\x03';
+
+    if (!src.contains(WM_TAG_PREFIX)
+        || (!src.contains("\\\"") && !src.contains("\\'"))) {
+        return src;
+    }
+
+    std::string out = std::move(src);
+    std::size_t i   = 0;
+
+    while (i < out.size()) {
+        if (out.compare(i, 4, "<!--") == 0) {
+            const std::size_t end = out.find("-->", i + 4);
+            if (end == std::string::npos) {
+                break;
+            }
+            i = end + 3;
+            continue;
+        }
+        if (out[i] != '<' || i + 1 >= out.size()) {
+            ++i;
+            continue;
+        }
+        const unsigned char next = static_cast<unsigned char>(out[i + 1]);
+        if ((next < 'A' || next > 'Z') && (next < 'a' || next > 'z')) {
+            ++i;
+            continue;
+        }
+
+        const std::size_t name_start = i + 1;
+        std::size_t name_end         = name_start;
+        while (name_end < out.size()
+            && (is_ascii_alnum(static_cast<unsigned char>(out[name_end]))
+                || out[name_end] == '-' || out[name_end] == ':')) {
+            ++name_end;
+        }
+        const std::string_view tag_name(
+            out.data() + name_start, name_end - name_start);
+        i = name_end;
+
+        while (i < out.size() && out[i] != '>') {
+            if (out[i] == '"' || out[i] == '\'') {
+                const char q           = out[i];
+                const char mask_second = (q == '"') ? MASK_DQUOTE : MASK_SQUOTE;
+                std::size_t j          = i + 1;
+                bool seen_wm           = false;
+                std::vector<std::size_t> escapes;
+
+                while (j < out.size()) {
+                    if (out.compare(j, WM_TAG_PREFIX.size(), WM_TAG_PREFIX)
+                        == 0) {
+                        seen_wm = true;
+                        j += WM_TAG_PREFIX.size();
+                        continue;
+                    }
+                    if (seen_wm && out[j] == '\\' && j + 1 < out.size()
+                        && out[j + 1] == q) {
+                        escapes.push_back(j);
+                        j += 2;
+                        continue;
+                    }
+                    if (out[j] == q) {
+                        break;
+                    }
+                    ++j;
+                }
+
+                if (j < out.size() && out[j] == q && !escapes.empty()) {
+                    for (const std::size_t pos : escapes) {
+                        out[pos]     = MASK_LEAD;
+                        out[pos + 1] = mask_second;
+                    }
+                    i = j + 1;
+                    continue;
+                }
+                i = (j < out.size()) ? (j + 1) : out.size();
+                continue;
+            }
+            ++i;
+        }
+
+        if (i < out.size() && out[i] == '>') {
+            ++i;
+            if (ascii_iequals(tag_name, "script")
+                || ascii_iequals(tag_name, "style")) {
+                const std::string close_pat
+                    = "</" + ascii_lower(tag_name) + ">";
+                while (i < out.size()) {
+                    if (out[i] == '<' && i + close_pat.size() <= out.size()
+                        && ascii_iequals(
+                            std::string_view(out.data() + i, close_pat.size()),
+                            close_pat)) {
+                        i += close_pat.size();
+                        break;
+                    }
+                    ++i;
+                }
+            }
+        }
+    }
+
+    return out;
+}
+
+std::string unmask_escaped_wm_attr_quotes(std::string_view src)
+{
+    constexpr char MASK_LEAD   = '\x01';
+    constexpr char MASK_DQUOTE = '\x02';
+    constexpr char MASK_SQUOTE = '\x03';
+
+    if (!src.contains(MASK_LEAD)) {
+        return std::string(src);
+    }
+
+    std::string out;
+    out.reserve(src.size());
+    for (std::size_t i = 0; i < src.size(); ++i) {
+        if (src[i] == MASK_LEAD && i + 1 < src.size()
+            && (src[i + 1] == MASK_DQUOTE || src[i + 1] == MASK_SQUOTE)) {
+            out.push_back(src[i + 1] == MASK_DQUOTE ? '"' : '\'');
+            ++i;
+        } else {
+            out.push_back(src[i]);
+        }
+    }
+    return out;
+}
+
 std::expected<std::string, std::string> load_resource_text(
     std::string_view resolved_src, const std::filesystem::path& input_dir,
     const SourceLoc& loc, TSNode open_tag, std::string_view source,
-    std::string_view tag_name)
+    std::string_view tag_name, std::size_t cached_seconds, bool offline)
 {
     if (resolved_src.starts_with("http://")
         || resolved_src.starts_with("https://")) {
-        return fetch_url(resolved_src);
+        return fetch_url_cached(
+            resolved_src, input_dir / ".wmake-cache", cached_seconds, offline);
     }
 
     std::error_code ec;
@@ -567,12 +724,18 @@ std::expected<std::string, std::string> load_resource_text(
         = ec ? std::nullopt : resolve_safe_path(base_dir, resolved_src);
     if (!candidate.has_value()) {
         return std::unexpected(format_error(loc, open_tag, source,
-            std::format("<{}> path '{}' escapes the site root directory.",
-                tag_name, resolved_src),
-            "Use a relative path inside the site directory, e.g. "
+            std::format("<{}> path '{}' escapes the site root directory '{}'.",
+                tag_name, resolved_src, base_dir.string()),
+            "Use a relative path inside the project root, e.g. "
             "src=\"data/items.json\"."));
     }
-    return read_file(*candidate);
+    auto content = read_file(*candidate);
+    if (!content) {
+        return std::unexpected(
+            std::format("{} (resolved to '{}', relative to project root '{}')",
+                content.error(), candidate->string(), base_dir.string()));
+    }
+    return content;
 }
 
 } // namespace wm

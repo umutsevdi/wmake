@@ -53,11 +53,20 @@ enum IfCond : std::uint8_t {
     IF_COND_EQ,
     IF_COND_NEQ,
     IF_COND_MATCH,
+    IF_COND_NMATCH,
     IF_COND_CONTAINS,
+    IF_COND_NCONTAINS,
     IF_COND_GT,
     IF_COND_GTE,
     IF_COND_LT,
     IF_COND_LTE,
+};
+
+enum SortMissingMode : std::uint8_t {
+    MISSING_WARN,
+    MISSING_LAST,
+    MISSING_FIRST,
+    MISSING_SKIP,
 };
 
 inline constexpr std::string_view WM_TAG_PREFIX = "<wm-";
@@ -107,43 +116,56 @@ inline constexpr std::array<std::pair<std::string_view, IfType>, 4>
         { "slot", IF_TYPE_SLOT },
     } };
 
-inline constexpr std::array<std::pair<std::string_view, IfCond>, 9>
+inline constexpr std::array<std::pair<std::string_view, IfCond>, 11>
     IF_COND_TABLE = { {
         { "exist", IF_COND_EXIST },
         { "eq", IF_COND_EQ },
         { "neq", IF_COND_NEQ },
         { "match", IF_COND_MATCH },
+        { "nmatch", IF_COND_NMATCH },
         { "contains", IF_COND_CONTAINS },
+        { "ncontains", IF_COND_NCONTAINS },
         { "gt", IF_COND_GT },
         { "gte", IF_COND_GTE },
         { "lt", IF_COND_LT },
         { "lte", IF_COND_LTE },
     } };
 
+inline constexpr std::array<std::pair<std::string_view, SortMissingMode>, 4>
+    MISSING_MODE_TABLE = { {
+        { "warn", MISSING_WARN },
+        { "last", MISSING_LAST },
+        { "first", MISSING_FIRST },
+        { "skip", MISSING_SKIP },
+    } };
+
 inline constexpr std::array<std::string_view, 0> NO_ATTRS  = { };
 inline constexpr std::array<std::string_view, 2> TOC_ATTRS = { "min", "max" };
-inline constexpr std::array<std::string_view, 4> META_ATTRS
-    = { "key", "type", "default", "raw" };
+inline constexpr std::array<std::string_view, 5> META_ATTRS
+    = { "key", "type", "default", "raw", "format" };
 inline constexpr std::array<std::string_view, 3> GETENV_ATTRS
     = { "key", "default", "raw" };
 inline constexpr std::array<std::string_view, 1> SLOT_ATTRS = { "name" };
 inline constexpr std::array<std::string_view, 4> IF_ATTRS
     = { "cond", "type", "key", "value" };
-inline constexpr std::array<std::string_view, 3> FETCH_ATTRS
-    = { "src", "default", "escape" };
+inline constexpr std::array<std::string_view, 5> FETCH_ATTRS
+    = { "src", "default", "escape", "strip", "cached" };
 inline constexpr std::array<std::string_view, 2> EMIT_ATTRS
     = { "slug", "path" };
-inline constexpr std::array<std::string_view, 13> ITER_FILE_ATTRS
+inline constexpr std::array<std::string_view, 14> ITER_FILE_ATTRS
     = { "type", "src", "depth", "accept", "ignore", "where", "cond", "value",
-          "group", "sep", "sort", "limit", "paginate" };
+          "group", "sep", "sort", "missing", "limit", "paginate" };
 inline constexpr std::array<std::string_view, 5> ITER_SPLIT_ATTRS
     = { "type", "key", "sep", "sort", "limit" };
-inline constexpr std::array<std::string_view, 9> ITER_JSON_ATTRS = { "type",
-    "src", "key", "where", "cond", "value", "sep", "sort", "limit" };
+inline constexpr std::array<std::string_view, 11> ITER_JSON_ATTRS
+    = { "type", "src", "key", "where", "cond", "value", "sep", "sort",
+          "missing", "limit", "cached" };
 inline constexpr std::array<std::string_view, 6> ITER_GROUP_SORTS
     = { "value", "-value", "slug", "-slug", "item_count", "-item_count" };
 inline constexpr std::array<std::string_view, 4> ITER_SPLIT_SORTS
     = { "value", "-value", "slug", "-slug" };
+inline constexpr std::array<std::string_view, 4> ITER_MISSING_MODES
+    = { "warn", "last", "first", "skip" };
 
 constexpr TagKind classify_tag(std::string_view name) noexcept
 {
@@ -158,6 +180,17 @@ constexpr IfType classify_if_type(std::string_view name) noexcept
 constexpr IfCond classify_if_cond(std::string_view name) noexcept
 {
     return lookup_enum(IF_COND_TABLE, name, IF_COND_NONE);
+}
+
+constexpr std::optional<SortMissingMode> classify_missing_mode(
+    std::string_view name) noexcept
+{
+    for (const auto& [k, v] : MISSING_MODE_TABLE) {
+        if (k == name) {
+            return v;
+        }
+    }
+    return std::nullopt;
 }
 
 struct TagInfo {
@@ -326,7 +359,10 @@ struct EvalAttrs {
 [[nodiscard]] std::expected<std::string, std::string> load_resource_text(
     std::string_view resolved_src, const std::filesystem::path& input_dir,
     const SourceLoc& loc, TSNode open_tag, std::string_view source,
-    std::string_view tag_name);
+    std::string_view tag_name, std::size_t cached_seconds = 0,
+    bool offline = false);
+[[nodiscard]] std::string mask_escaped_wm_attr_quotes(std::string src);
+[[nodiscard]] std::string unmask_escaped_wm_attr_quotes(std::string_view src);
 
 // Query, filtering & grouping (query.cpp)
 [[nodiscard]] bool eval_if_cond(IfCond cond,
@@ -354,7 +390,9 @@ void bind_loop_meta(
     std::string_view src, const IterFilter& filter, PaginationState pagination,
     std::optional<std::string_view> src_override = std::nullopt,
     const SourceLoc* loc                         = nullptr,
-    std::vector<std::string>* warnings = nullptr, bool apply_post_ops = true);
+    std::vector<std::string>* warnings = nullptr, bool apply_post_ops = true,
+    RenderPhase phase            = RENDER_MAIN,
+    SortMissingMode missing_mode = MISSING_WARN);
 [[nodiscard]] std::vector<GroupEntry> group_iter_docs(
     std::span<const MarkdownDoc* const> docs, std::string_view key,
     std::string_view sep, std::string_view sort_attr, std::size_t limit,

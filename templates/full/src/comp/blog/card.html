@@ -9,7 +9,7 @@
       </span>
     </wm-if>
     <wm-if cond="exist" type="page" key="date">
-      <time><wm-meta key="date" /></time>
+      <time datetime="<wm-meta key='date' />"><wm-meta key="date" format="%b %-d, %Y" /></time>
     </wm-if>
     <span>&middot; <wm-meta key="reading_time" /></span>
   </div>

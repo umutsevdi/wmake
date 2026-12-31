@@ -680,15 +680,18 @@ std::expected<void, std::string> LoadExternalDocsStage::run(
         if (!candidate.has_value()) {
             return std::unexpected(std::format(
                 "src/pages/{}: frontmatter src '{}' escapes the site root "
-                "directory.",
-                tmpl.rel_path.generic_string(), src_it->second));
+                "directory '{}'.",
+                tmpl.rel_path.generic_string(), src_it->second,
+                ctx.canonical_in.string()));
         }
         std::error_code ec;
         if (!std::filesystem::exists(*candidate, ec)
             || !std::filesystem::is_directory(*candidate, ec)) {
             return std::unexpected(std::format(
-                "src/pages/{}: frontmatter src directory '{}' does not exist.",
-                tmpl.rel_path.generic_string(), src_it->second));
+                "src/pages/{}: frontmatter src directory '{}' (resolved to "
+                "'{}', relative to project root '{}') does not exist.",
+                tmpl.rel_path.generic_string(), src_it->second,
+                candidate->string(), ctx.canonical_in.string()));
         }
 
         for (const auto& entry :
@@ -760,6 +763,7 @@ std::expected<void, std::string> IndexContentStage::run(BuildContext& ctx)
             .input_dir   = ctx.options.input_dir,
             .base_line   = page.body_line_offset,
             .dotenv      = &ctx.dotenv,
+            .offline     = ctx.options.offline,
         };
         const PaginationSpec spec
             = inspect_pagination(page.contents, inspect_ctx);
@@ -821,7 +825,7 @@ std::expected<void, std::string> RenderPreStage::run(
         return { };
     }
     const auto pre_sources = build_pre_sources(ctx.plan, ctx.docs);
-    ctx.render_page_batch(pool, ctx.plan.pre_pages, pre_sources);
+    ctx.render_page_batch(pool, ctx.plan.pre_pages, pre_sources, RENDER_PRE);
     if (auto res = ctx.wait_stage(pool); !res) {
         return res;
     }
@@ -831,7 +835,7 @@ std::expected<void, std::string> RenderPreStage::run(
 std::expected<void, std::string> RenderMainStage::run(
     BuildContext& ctx, ThreadPool& pool)
 {
-    ctx.render_page_batch(pool, ctx.plan.regular_pages, ctx.docs);
+    ctx.render_page_batch(pool, ctx.plan.regular_pages, ctx.docs, RENDER_MAIN);
 
     for (const MarkdownDoc& doc : ctx.docs) {
         const PageFile& tmpl = ctx.plan.each_templates[ctx.plan.each_by_dir.at(
@@ -846,6 +850,8 @@ std::expected<void, std::string> RenderMainStage::run(
             .base_line   = tmpl.body_line_offset,
             .dotenv      = &ctx.dotenv,
             .emitted     = &ctx.emitted,
+            .phase       = RENDER_MAIN,
+            .offline     = ctx.options.offline,
         };
         ctx.enqueue_render_write(pool, tmpl.contents,
             ctx.options.output_dir / doc.out_rel, rctx,
@@ -864,6 +870,8 @@ std::expected<void, std::string> RenderMainStage::run(
             .base_line   = job.tmpl->body_line_offset,
             .dotenv      = &ctx.dotenv,
             .emitted     = &ctx.emitted,
+            .phase       = RENDER_MAIN,
+            .offline     = ctx.options.offline,
         };
         ctx.enqueue_render_write(pool, job.tmpl->contents,
             ctx.options.output_dir / job.out_rel, rctx);
@@ -883,7 +891,8 @@ std::expected<void, std::string> RenderPostStage::run(
     }
     const auto post_artifacts = build_post_artifacts(
         ctx.plan, ctx.docs, ctx.list_jobs, ctx.emitted_artifacts);
-    ctx.render_page_batch(pool, ctx.plan.post_pages, post_artifacts);
+    ctx.render_page_batch(
+        pool, ctx.plan.post_pages, post_artifacts, RENDER_POST);
     if (auto res = ctx.wait_stage(pool); !res) {
         return res;
     }

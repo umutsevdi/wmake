@@ -20,6 +20,32 @@
 
 namespace wm {
 
+namespace {
+
+    std::expected<SortMissingMode, std::string> parse_missing_mode(
+        TSNode open_tag, std::string_view source, const SourceLoc& loc)
+    {
+        const auto attr = find_attribute(open_tag, source, "missing");
+        if (!attr.has_value() || attr->empty()) {
+            return MISSING_WARN;
+        }
+        if (const auto parsed = classify_missing_mode(*attr);
+            parsed.has_value()) {
+            return *parsed;
+        }
+        const auto suggestion = closest_match(*attr, ITER_MISSING_MODES);
+        std::string msg       = std::format(
+            "Invalid value '{}' for 'missing' on <wm-iter>.", *attr);
+        if (suggestion.has_value()) {
+            msg.append(std::format(" Did you mean '{}'?", *suggestion));
+        }
+        return std::unexpected(format_error(loc, open_tag, source, msg,
+            std::format(
+                "Expected one of: {}.", join_names(ITER_MISSING_MODES))));
+    }
+
+} // namespace
+
 std::expected<void, std::string> TemplateVm::finish_iter_split(TSNode node,
     const TagInfo& info, std::size_t frame_idx, const EvalAttrs& resolved)
 {
@@ -156,6 +182,16 @@ std::expected<void, std::string> TemplateVm::finish_iter_json(TSNode node,
     if (!limit_res) {
         return std::unexpected(limit_res.error());
     }
+    const auto cached_res = validate_uint_attr(info.open_tag, source, loc,
+        "wm-iter", "cached", 0, std::size_t { 315360000 }, 0);
+    if (!cached_res) {
+        return std::unexpected(cached_res.error());
+    }
+    const auto missing_res = parse_missing_mode(info.open_tag, source, loc);
+    if (!missing_res) {
+        return std::unexpected(missing_res.error());
+    }
+    const SortMissingMode missing_mode = *missing_res;
 
     if (!info.close_tag.has_value()) {
         if (const auto err = check_subtree_attr_wm_error(node, source, loc);
@@ -178,8 +214,8 @@ std::expected<void, std::string> TemplateVm::finish_iter_json(TSNode node,
 
     const auto src_val = resolved.find("src");
     if (src_val.has_value() && !src_val->empty()) {
-        auto fetched = load_resource_text(
-            *src_val, m_ctx.input_dir, loc, info.open_tag, source, "wm-iter");
+        auto fetched = load_resource_text(*src_val, m_ctx.input_dir, loc,
+            info.open_tag, source, "wm-iter", *cached_res, m_ctx.offline);
         if (!fetched) {
             if (fetched.error().contains("escapes the site root directory")) {
                 return std::unexpected(std::move(fetched.error()));
@@ -293,20 +329,29 @@ std::expected<void, std::string> TemplateVm::finish_iter_json(TSNode node,
             return fv != nullptr ? json_scalar_to_string(*fv) : std::nullopt;
         };
 
-        std::size_t missing = 0;
-        for (const JsonValue* elem : items) {
-            const auto v = extract_key(elem);
-            if (!v.has_value() || v->empty()) {
-                ++missing;
+        if (missing_mode == MISSING_SKIP) {
+            std::erase_if(items, [&](const JsonValue* elem) {
+                const auto v = extract_key(elem);
+                return !v.has_value() || v->empty();
+            });
+        } else if (missing_mode == MISSING_WARN) {
+            std::size_t missing = 0;
+            for (const JsonValue* elem : items) {
+                const auto v = extract_key(elem);
+                if (!v.has_value() || v->empty()) {
+                    ++missing;
+                }
+            }
+            if (missing > 0 && !items.empty() && m_ctx.warnings != nullptr) {
+                m_ctx.warnings->push_back(std::format(
+                    "{}: sort key '{}' is missing on {}/{} matched items (pass "
+                    "missing=\"last\" to silence)",
+                    format_loc(loc, info.open_tag), sort_key, missing,
+                    items.size()));
             }
         }
-        if (missing > 0 && !items.empty() && m_ctx.warnings != nullptr) {
-            m_ctx.warnings->push_back(std::format(
-                "{}: sort key '{}' is missing on {}/{} matched items",
-                format_loc(loc, info.open_tag), sort_key, missing,
-                items.size()));
-        }
 
+        const bool missing_first = (missing_mode == MISSING_FIRST);
         std::ranges::stable_sort(
             items, [&](const JsonValue* a, const JsonValue* b) {
                 const auto va    = extract_key(a);
@@ -314,7 +359,7 @@ std::expected<void, std::string> TemplateVm::finish_iter_json(TSNode node,
                 const bool has_a = va.has_value() && !va->empty();
                 const bool has_b = vb.has_value() && !vb->empty();
                 if (has_a != has_b) {
-                    return has_a;
+                    return missing_first ? !has_a : has_a;
                 }
                 if (!has_a) {
                     return false;
@@ -375,6 +420,11 @@ std::expected<void, std::string> TemplateVm::finish_iter_files(TSNode node,
     if (!per_page_res) {
         return std::unexpected(per_page_res.error());
     }
+    const auto missing_res = parse_missing_mode(info.open_tag, source, loc);
+    if (!missing_res) {
+        return std::unexpected(missing_res.error());
+    }
+    const SortMissingMode missing_mode = *missing_res;
 
     auto filter_res = parse_iter_filter(info.open_tag, source, loc, resolved);
     if (!filter_res) {
@@ -430,11 +480,19 @@ std::expected<void, std::string> TemplateVm::finish_iter_files(TSNode node,
 
         const std::string_view sep = resolved.find("sep").value_or(",");
 
-        const auto docs_matched = select_iter_docs(m_ctx.docs,
-            m_scopes[base_scope_id].current_dir, info.open_tag, source, filter,
-            { }, src_override, &loc, m_ctx.warnings, false);
-        const auto groups       = group_iter_docs(docs_matched, *group_val, sep,
+        const auto docs_matched
+            = select_iter_docs(m_ctx.docs, m_scopes[base_scope_id].current_dir,
+                info.open_tag, source, filter, { }, src_override, &loc,
+                m_ctx.warnings, false, m_ctx.phase, missing_mode);
+        const auto groups = group_iter_docs(docs_matched, *group_val, sep,
             sort_attr, *limit_res, m_ctx.pagination, *per_page_res);
+        if (groups.empty() && m_ctx.warnings != nullptr) {
+            const std::string_view phase_root
+                = (m_ctx.phase == RENDER_POST) ? "out/" : "src/pages/";
+            m_ctx.warnings->push_back(std::format(
+                "{}: <wm-iter group=\"{}\"> matched 0 groups (relative to {})",
+                format_loc(loc, info.open_tag), *group_val, phase_root));
+        }
 
         const std::size_t total = groups.size();
         for (std::size_t rev = total; rev > 0; --rev) {
@@ -454,9 +512,10 @@ std::expected<void, std::string> TemplateVm::finish_iter_files(TSNode node,
         return { };
     }
 
-    const auto matched = select_iter_docs(m_ctx.docs,
-        m_scopes[base_scope_id].current_dir, info.open_tag, source, filter,
-        m_ctx.pagination, src_override, &loc, m_ctx.warnings);
+    const auto matched
+        = select_iter_docs(m_ctx.docs, m_scopes[base_scope_id].current_dir,
+            info.open_tag, source, filter, m_ctx.pagination, src_override, &loc,
+            m_ctx.warnings, true, m_ctx.phase, missing_mode);
 
     const std::size_t total = matched.size();
     for (std::size_t rev = total; rev > 0; --rev) {
@@ -515,7 +574,7 @@ std::expected<void, std::string> TemplateVm::handle_iter(
     if (auto res = validate_allowed_attrs(info.open_tag, source, loc, "wm-iter",
             ITER_FILE_ATTRS,
             "Allowed attributes for <wm-iter>: type, src, depth, "
-            "accept, ignore, where, cond, value, group, sep, sort, "
+            "accept, ignore, where, cond, value, group, sep, sort, missing, "
             "limit, paginate (use type=\"split\" or type=\"json\" "
             "for key).");
         !res) {

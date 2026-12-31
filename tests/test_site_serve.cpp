@@ -397,12 +397,22 @@ TEST_CASE("init_project scaffolds and builds all embedded templates cleanly")
         CHECK(read_all(dir / "out/index.html")
                 .contains(
                     "<title>Site " + std::string(entry.name) + "</title>"));
+        CHECK(std::filesystem::exists(dir / ".env"));
+        CHECK(read_all(dir / "out/index.html")
+                .contains("<link rel=\"canonical\" "
+                          "href=\"https://example.test/\">"));
+        CHECK(
+            read_all(dir / "out/index.html").contains("property=\"og:title\""));
+        CHECK(
+            read_all(dir / "out/index.html").contains("name=\"twitter:card\""));
 
         if (entry.name == "blog" || entry.name == "full") {
             CHECK(read_all(dir / "out/sitemap.xml")
                     .contains("https://example.test/blog/hello-world/"));
             CHECK(read_all(dir / "out/rss.xml")
                     .contains("<title>Hello World</title>"));
+            CHECK(read_all(dir / "out/rss.xml").contains("<pubDate>"));
+            CHECK(read_all(dir / "out/rss.xml").contains("GMT</pubDate>"));
             CHECK(read_all(dir / "out/blog/user-guide/index.html")
                     .contains("class=\"wm-toc\""));
             CHECK(read_all(dir / "out/blog/user-guide/index.html")
@@ -1034,4 +1044,40 @@ TEST_CASE("wm-iter where/cond/value, group, split, and wm-emit work uniformly "
     if (!nested.has_value()) {
         CHECK(nested.error().message.contains("Nested <wm-emit>"));
     }
+}
+
+TEST_CASE(
+    "post iter defaults to *.html and each src error prints resolved path")
+{
+    const TempDir root("wmake_test_post_default_and_paths");
+    const auto site = root.path / "site";
+    const auto out  = root.path / "out";
+
+    write_file(site / "src/pages/blog/[each].html",
+        "<h1><wm-meta key=\"title\" /></h1><wm-md />");
+    write_file(site / "src/pages/blog/post.md",
+        "---\ntitle: Hello\ndate: 2024-01-30\n---\nBody\n");
+    write_file(site / "src/pages/rss[post].xml",
+        "<rss><wm-iter src=\"blog\" depth=\"1\">"
+        "<item><title><wm-meta key=\"title\" /></title>"
+        "<pubDate><wm-meta key=\"date\" format=\"rfc822\" /></pubDate></item>"
+        "</wm-iter></rss>");
+
+    wm::BuildOptions opts;
+    opts.input_dir  = site;
+    opts.output_dir = out;
+
+    const auto built = wm::build_site(opts);
+    REQUIRE(built.has_value());
+    CHECK(built->warnings.empty());
+    const std::string rss = read_all(out / "rss.xml");
+    CHECK(rss.contains("<title>Hello</title>"));
+    CHECK(rss.contains("<pubDate>Tue, 30 Jan 2024 00:00:00 GMT</pubDate>"));
+
+    write_file(site / "src/pages/docs/[each].html",
+        "---\nsrc: content/missing-docs\n---\n<wm-md />");
+    const auto missing = wm::build_site(opts);
+    REQUIRE_FALSE(missing.has_value());
+    CHECK(missing.error().message.contains("relative to project root"));
+    CHECK(missing.error().message.contains("content"));
 }

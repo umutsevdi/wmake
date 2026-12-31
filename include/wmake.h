@@ -89,6 +89,12 @@ enum BuildMode : std::uint8_t {
     BUILD_SERVE,
 };
 
+enum RenderPhase : std::uint8_t {
+    RENDER_MAIN,
+    RENDER_PRE,
+    RENDER_POST,
+};
+
 struct PaginationState {
     std::size_t page_index = 0;
     std::size_t per_page   = 0;
@@ -129,6 +135,8 @@ struct RenderContext {
     std::uint32_t base_line            = 0;
     const EnvMap* dotenv               = nullptr;
     EmittedCollector* emitted          = nullptr;
+    RenderPhase phase                  = RENDER_MAIN;
+    bool offline                       = false;
 };
 
 struct BuildOptions {
@@ -138,6 +146,7 @@ struct BuildOptions {
     bool run_npm                     = true;
     bool include_drafts              = false;
     BuildMode mode                   = BUILD_PROD;
+    bool offline                     = false;
 };
 
 struct BuildStats {
@@ -385,6 +394,13 @@ void print_ok(std::string_view message);
 
 [[nodiscard]] std::expected<std::string, std::string> fetch_url(
     std::string_view url);
+
+[[nodiscard]] std::expected<std::string, std::string> fetch_url_cached(
+    std::string_view url, const std::filesystem::path& cache_dir,
+    std::size_t max_age_seconds, bool offline);
+
+[[nodiscard]] std::expected<std::string, std::string> format_date(
+    std::string_view input, std::string_view fmt);
 
 [[nodiscard]] std::string slugify(std::string_view text);
 
