@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 #include <httplib.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -256,9 +257,7 @@ TEST_CASE("components: args, default and named slots, scoping, and errors")
             wm::ESCAPE_HTML, "src/pages/tags.html" };
 
         const auto bad_iter_attr = wm::render_html_template(
-            "<wm-iter types=\"tags\" scope=\"site\" sort=\"-tag_count\">"
-            "x</wm-iter>",
-            ctx);
+            "<wm-iter types=\"split\" key=\"tags\">x</wm-iter>", ctx);
         REQUIRE_FALSE(bad_iter_attr.has_value());
         CHECK(bad_iter_attr.error().find("Unknown attribute 'types'")
             != std::string::npos);
@@ -279,16 +278,17 @@ TEST_CASE("components: args, default and named slots, scoping, and errors")
         CHECK(bad_iter_type.error().find("Invalid type 'posts'")
             != std::string::npos);
 
-        const auto bad_tag_scope = wm::render_html_template(
-            "<wm-iter type=\"tags\" scope=\"global\">x</wm-iter>", ctx);
-        REQUIRE_FALSE(bad_tag_scope.has_value());
-        CHECK(bad_tag_scope.error().find("Invalid scope 'global'")
+        const auto bad_group_sort = wm::render_html_template(
+            "<wm-iter group=\"tags\" sort=\"-item_counts\">x</wm-iter>", ctx);
+        REQUIRE_FALSE(bad_group_sort.has_value());
+        CHECK(bad_group_sort.error().find("Did you mean '-item_count'?")
             != std::string::npos);
 
-        const auto bad_tag_sort = wm::render_html_template(
-            "<wm-iter type=\"tags\" sort=\"-tag_counts\">x</wm-iter>", ctx);
-        REQUIRE_FALSE(bad_tag_sort.has_value());
-        CHECK(bad_tag_sort.error().find("Did you mean '-tag_count'?")
+        const auto bad_split_sort = wm::render_html_template(
+            "<wm-iter type=\"split\" key=\"tags\" sort=\"-values\">x</wm-iter>",
+            ctx);
+        REQUIRE_FALSE(bad_split_sort.has_value());
+        CHECK(bad_split_sort.error().find("Did you mean '-value'?")
             != std::string::npos);
 
         const auto bad_depth = wm::render_html_template(
@@ -391,7 +391,7 @@ TEST_CASE("escaping, raw meta, wm-iter limit, wm-getenv, and wm-if")
         CHECK(*rendered == "b,c,");
     }
 
-    SUBCASE("wm-iter type=tags on untagged doc does not fall back to site tags")
+    SUBCASE("wm-iter type=split and group across untagged and tagged docs")
     {
         const std::vector<wm::MarkdownDoc> docs {
             make_doc("blog/a.md", { { "tags", "alpha, beta" } }),
@@ -400,24 +400,19 @@ TEST_CASE("escaping, raw meta, wm-iter limit, wm-getenv, and wm-if")
         const wm::ComponentMap comps;
         const wm::RenderContext ctx { docs, comps, "blog", &docs[1] };
 
-        const auto implicit_page = wm::render_html_template(
-            "<wm-iter type=\"tags\"><wm-meta key=\"tag\" /></wm-iter>", ctx);
-        REQUIRE(implicit_page.has_value());
-        CHECK(implicit_page->empty());
-
-        const auto explicit_page = wm::render_html_template(
-            "<wm-iter type=\"tags\" scope=\"page\"><wm-meta key=\"tag\" "
+        const auto untagged_split = wm::render_html_template(
+            "<wm-iter type=\"split\" key=\"tags\"><wm-meta key=\"value\" "
             "/></wm-iter>",
             ctx);
-        REQUIRE(explicit_page.has_value());
-        CHECK(explicit_page->empty());
+        REQUIRE(untagged_split.has_value());
+        CHECK(untagged_split->empty());
 
-        const auto explicit_site = wm::render_html_template(
-            "<wm-iter type=\"tags\" scope=\"site\">[<wm-meta key=\"tag\" "
-            "/>]</wm-iter>",
+        const auto site_grouped = wm::render_html_template(
+            "<wm-iter src=\"/\" depth=\"0\" group=\"tags\">[<wm-meta "
+            "key=\"value\" />]</wm-iter>",
             ctx);
-        REQUIRE(explicit_site.has_value());
-        CHECK(*explicit_site == "[alpha][beta]");
+        REQUIRE(site_grouped.has_value());
+        CHECK(*site_grouped == "[alpha][beta]");
     }
 
     SUBCASE("wm-getenv and wm-if across page, comp, and env")
@@ -634,8 +629,9 @@ TEST_CASE("heading anchors, wm-toc, reading_time, drafts, prev/next, "
         "<h1><wm-meta key=\"title\" /></h1>"
         "<span class=\"rt\"><wm-meta key=\"reading_time\" /> (<wm-meta "
         "key=\"word_count\" />)</span>"
-        "<div class=\"tags\"><wm-iter type=\"tags\">"
-        "<a href=\"<wm-meta key='tag_url' />\">#<wm-meta key=\"tag\" /></a>"
+        "<div class=\"tags\"><wm-iter type=\"split\" key=\"tags\">"
+        "<a href=\"/tags/<wm-meta key='slug' />/\">#<wm-meta key=\"value\" "
+        "/></a>"
         "</wm-iter></div>"
         "<wm-toc min=\"2\" max=\"3\" />"
         "<main><wm-md /></main>"
@@ -661,15 +657,17 @@ TEST_CASE("heading anchors, wm-toc, reading_time, drafts, prev/next, "
         "</wm-if>");
 
     write_file(site / "src/pages/tags/index.html",
-        "<ul><wm-iter type=\"tags\" scope=\"site\" sort=\"-tag_count\">"
-        "<li><a href=\"<wm-meta key='tag_url' />\"><wm-meta key=\"tag\" "
-        "/>:<wm-meta key=\"tag_count\" /></a></li>"
-        "</wm-iter></ul>");
-
-    write_file(site / "src/pages/tags/[tag].html",
-        "<h1>#<wm-meta key=\"tag\" /> (<wm-meta key=\"tag_count\" />)</h1>"
-        "<ul><wm-iter src=\"/\" depth=\"0\" sort=\"-date\">"
+        "<ul><wm-iter src=\"/\" depth=\"0\" group=\"tags\" "
+        "sort=\"-item_count\">"
+        "<li><a href=\"/tags/<wm-meta key='slug' />/\"><wm-meta key=\"value\" "
+        "/>:<wm-meta key=\"item_count\" /></a></li>"
+        "<wm-emit slug=\"<wm-meta key='slug' />\">"
+        "<h1>#<wm-meta key=\"value\" /> (<wm-meta key=\"item_count\" />)</h1>"
+        "<ul><wm-iter src=\"/\" depth=\"0\" where=\"tags\" cond=\"contains\" "
+        "value=\"<wm-meta key='value' />\" sort=\"-date\">"
         "<li><wm-meta key=\"slug\" /></li>"
+        "</wm-iter></ul>"
+        "</wm-emit>"
         "</wm-iter></ul>");
 
     write_file(site / "src/pages/sitemap[post].xml",
@@ -697,7 +695,7 @@ TEST_CASE("heading anchors, wm-toc, reading_time, drafts, prev/next, "
     REQUIRE(prod.has_value());
     CHECK(prod->each_pages == 3);
     CHECK(prod->list_pages == 2);
-    CHECK(prod->tag_pages == 2);
+    CHECK(prod->emitted_pages == 2);
     CHECK_FALSE(std::filesystem::exists(out / "blog/wip/index.html"));
     CHECK_FALSE(std::filesystem::exists(out / "tags/secret/index.html"));
 
@@ -1481,4 +1479,513 @@ TEST_CASE("serve_site refreshes snapshot after rebuild and watches .env and "
     stop_src.request_stop();
     server_thread.join();
     CHECK(serve_result.has_value());
+}
+
+TEST_CASE("syntax highlighting supports baked languages and token classes")
+{
+    const auto langs = wm::syntax_supported_languages();
+    REQUIRE_FALSE(langs.empty());
+    CHECK(wm::syntax_language_supported("html"));
+
+    for (const std::string_view lang : langs) {
+        CAPTURE(lang);
+        CHECK(wm::syntax_language_supported(lang));
+        const auto res = wm::highlight_code_html("x = 1\n", lang);
+        REQUIRE(res.has_value());
+        if (res.has_value()) {
+            CHECK(res->lang == lang);
+        }
+    }
+
+    CHECK_FALSE(wm::syntax_language_supported("nonexistent_lang_xyz"));
+    CHECK_FALSE(
+        wm::highlight_code_html("hello", "nonexistent_lang_xyz").has_value());
+
+    if (wm::syntax_language_supported("cpp")) {
+        CHECK(wm::syntax_language_supported("C++"));
+        const auto cpp_opt = wm::highlight_code_html(
+            "// greet\nint main() { return printf(\"a < b & c\"), 42; }\n",
+            "cpp");
+        REQUIRE(cpp_opt.has_value());
+        if (cpp_opt.has_value()) {
+            const wm::HighlightResult& cpp = *cpp_opt;
+            CHECK(cpp.lang == "cpp");
+            CHECK(cpp.html.find("wm-hl-comment") != std::string::npos);
+            CHECK(cpp.html.find("wm-hl-class") != std::string::npos);
+            CHECK(cpp.html.find("wm-hl-function") != std::string::npos);
+            CHECK(cpp.html.find("wm-hl-keyword") != std::string::npos);
+            CHECK(cpp.html.find("wm-hl-string") != std::string::npos);
+            CHECK(cpp.html.find("wm-hl-number") != std::string::npos);
+            CHECK(cpp.html.find("a &lt; b &amp; c") != std::string::npos);
+        }
+    }
+
+    if (wm::syntax_language_supported("javascript")) {
+        CHECK(wm::syntax_language_supported("js title=\"app.js\""));
+    }
+
+    if (wm::syntax_language_supported("json")) {
+        const auto json_opt = wm::highlight_code_html(
+            "{\"title\": \"wmake\", \"count\": 3}\n", "json");
+        REQUIRE(json_opt.has_value());
+        if (json_opt.has_value()) {
+            const wm::HighlightResult& json = *json_opt;
+            CHECK(json.html.find(
+                      "<span class=\"wm-hl-function\">&quot;title&quot;"
+                      "</span>")
+                != std::string::npos);
+            CHECK(
+                json.html.find("<span class=\"wm-hl-string\">&quot;wmake&quot;"
+                               "</span>")
+                != std::string::npos);
+            CHECK(json.html.find("<span class=\"wm-hl-number\">3</span>")
+                != std::string::npos);
+        }
+    }
+
+    const std::string_view css = wm::syntax_default_stylesheet();
+    CHECK(css.find("--wm-code-bg") != std::string_view::npos);
+    CHECK(css.find("--wm-code-fg") != std::string_view::npos);
+    CHECK(css.find("--wm-code-font") != std::string_view::npos);
+    CHECK(css.find("--wm-color-keyword") != std::string_view::npos);
+    CHECK(css.find("--wm-color-class") != std::string_view::npos);
+    CHECK(css.find("--wm-color-function") != std::string_view::npos);
+    CHECK(css.find("--wm-color-string") != std::string_view::npos);
+    CHECK(css.find("--wm-color-number") != std::string_view::npos);
+    CHECK(css.find("--wm-color-comment") != std::string_view::npos);
+}
+
+TEST_CASE(
+    "markdown syntax highlighting hoists default stylesheet only on code pages")
+{
+    TempDir tmp("wmake_test_syntax_hoist");
+    const auto site = tmp.path / "site";
+    const auto out  = tmp.path / "out";
+
+    write_file(site / "src/comp/base.html",
+        "<!DOCTYPE html><html><head><title><wm-meta key=\"title\" "
+        "default=\"Site\" /></title></head><body><wm-comp-body /></body>"
+        "</html>\n");
+    write_file(site / "src/pages/index.html",
+        "<wm-comp src=\"/base.html\" title=\"Home\"><h1>Home</h1></wm-comp>\n");
+    write_file(site / "src/pages/blog/[each].html",
+        "<wm-comp src=\"/base.html\" title=\"<wm-meta key='title' />\">"
+        "<article><wm-md /></article></wm-comp>\n");
+    write_file(site / "src/pages/blog/with-code.md",
+        "---\ntitle: Code Post\n---\n\n"
+        "```cpp\nint main() { return 0; }\n```\n\n"
+        "```text\nplain block\n```\n");
+    write_file(site / "src/pages/blog/no-code.md",
+        "---\ntitle: Prose Post\n---\n\nJust plain text.\n");
+
+    wm::BuildOptions opts;
+    opts.input_dir  = site;
+    opts.output_dir = out;
+    opts.run_npm    = false;
+
+    const auto built = wm::build_site(opts);
+    REQUIRE(built.has_value());
+
+    const std::string with_code = read_all(out / "blog/with-code/index.html");
+    const std::size_t style_pos = with_code.find("<style data-wm-syntax>");
+    const std::size_t head_pos  = with_code.find("</head>");
+    REQUIRE(style_pos != std::string::npos);
+    REQUIRE(head_pos != std::string::npos);
+    CHECK(style_pos < head_pos);
+    CHECK(with_code.find("<pre class=\"wm-code\" data-lang=\"cpp\">"
+                         "<code class=\"language-cpp\">")
+        != std::string::npos);
+    CHECK(with_code.find("wm-hl-keyword") != std::string::npos);
+    CHECK(with_code.find("<pre><code class=\"language-text\">plain block\n"
+                         "</code></pre>")
+        != std::string::npos);
+
+    const std::string no_code = read_all(out / "blog/no-code/index.html");
+    CHECK(no_code.find("<style data-wm-syntax>") == std::string::npos);
+
+    const std::string home = read_all(out / "index.html");
+    CHECK(home.find("<style data-wm-syntax>") == std::string::npos);
+}
+
+TEST_CASE("scope_css rewrites selectors, pseudo-elements, :global, and "
+          "@keyframes")
+{
+    const std::string scoped = wm::scope_css(
+        ".card h2, .card > p + span { color: red; }\n"
+        "a.btn:hover::before { content: ''; }\n"
+        ":root[data-theme=\"dark\"] .card { background: #111; }\n"
+        "html, body { margin: 0; }\n"
+        ".prose :global(h2) { margin-top: 2rem; }\n"
+        ":global(.dark) .card { border-color: #333; }\n"
+        "@media (min-width: 768px) { .card { padding: 2rem; } }\n"
+        "@keyframes fade { from { opacity: 0; } to { opacity: 1; } }\n"
+        ".card { animation: fade 0.2s ease; }\n",
+        "abc123");
+
+    CHECK(scoped.find(".card[data-wm-abc123] h2[data-wm-abc123]")
+        != std::string::npos);
+    CHECK(scoped.find(".card[data-wm-abc123] > p[data-wm-abc123] + "
+                      "span[data-wm-abc123]")
+        != std::string::npos);
+    CHECK(scoped.find("a.btn[data-wm-abc123]:hover::before")
+        != std::string::npos);
+    CHECK(scoped.find(":root[data-theme=\"dark\"] .card[data-wm-abc123]")
+        != std::string::npos);
+    CHECK(scoped.find("html, body { margin: 0; }") != std::string::npos);
+    CHECK(scoped.find(".prose[data-wm-abc123] h2 { margin-top: 2rem; }")
+        != std::string::npos);
+    CHECK(scoped.find(".dark .card[data-wm-abc123] { border-color: #333; }")
+        != std::string::npos);
+    CHECK(scoped.find("@media (min-width: 768px) { .card[data-wm-abc123] { "
+                      "padding: 2rem; } }")
+        != std::string::npos);
+    CHECK(scoped.find("@keyframes fade-abc123") != std::string::npos);
+    CHECK(
+        scoped.find("animation: fade-abc123 0.2s ease;") != std::string::npos);
+}
+
+TEST_CASE("strip_typescript removes types and rejects runtime TS constructs")
+{
+    const std::string src
+        = "import type { Foo } from './foo';\n"
+          "import { type Bar, baz } from './bar';\n"
+          "interface User { name: string; }\n"
+          "export type Id = number | string;\n"
+          "const btn = document.querySelector<HTMLButtonElement>('#go')!;\n"
+          "function greet(name: string, excited?: boolean): string {\n"
+          "  const msg = (name as string) satisfies string;\n"
+          "  return excited ? msg + '!' : msg;\n"
+          "}\n"
+          "console.log(baz, btn, greet('wmake'));\n";
+
+    const auto res = wm::strip_typescript(src);
+    REQUIRE(res.has_value());
+    const std::string& js = *res;
+    CHECK(js.find("interface") == std::string::npos);
+    CHECK(js.find("import type") == std::string::npos);
+    CHECK(js.find("export type") == std::string::npos);
+    CHECK(js.find("type Bar") == std::string::npos);
+    CHECK(js.find("<HTMLButtonElement>") == std::string::npos);
+    CHECK(js.find("as string") == std::string::npos);
+    CHECK(js.find("satisfies") == std::string::npos);
+    CHECK(js.find(": string") == std::string::npos);
+    CHECK(js.find("?: boolean") == std::string::npos);
+    CHECK(js.find("document.querySelector") != std::string::npos);
+    CHECK(js.find("('#go')") != std::string::npos);
+    CHECK(js.find("('#go')!") == std::string::npos);
+    CHECK(js.find("import {") != std::string::npos);
+    CHECK(js.find("baz } from './bar';") != std::string::npos);
+    CHECK(
+        js.find("console.log(baz, btn, greet('wmake'));") != std::string::npos);
+    CHECK(std::ranges::count(js, '\n') == std::ranges::count(src, '\n'));
+
+    const auto bad_enum = wm::strip_typescript("enum Dir { Up, Down }\n");
+    CHECK_FALSE(bad_enum.has_value());
+
+    const auto bad_ns
+        = wm::strip_typescript("namespace N { export const x = 1; }\n");
+    CHECK_FALSE(bad_ns.has_value());
+
+    const auto bad_ctor = wm::strip_typescript(
+        "class Box { constructor(public value: number) {} }\n");
+    CHECK_FALSE(bad_ctor.has_value());
+}
+
+TEST_CASE("components and pages hoist, deduplicate, and isolate style and "
+          "script tags")
+{
+    TempDir tmp("wmake_test_asset_hoist");
+    const auto site = tmp.path / "site";
+    const auto out  = tmp.path / "out";
+
+    write_file(site / "src/comp/base.html",
+        "<!DOCTYPE html><html><head>\n"
+        "<title><wm-meta key=\"title\" default=\"Site\" /></title>\n"
+        "<script>window.__HEAD_INIT = 1;</script>\n"
+        "</head><body><wm-comp-body /></body></html>\n");
+
+    write_file(site / "src/comp/card.html",
+        "<div class=\"card\"><h2><wm-meta key=\"title\" /></h2>"
+        "<wm-comp-body /></div>\n"
+        "<style>.card h2 { color: teal; } .card :global(em) { font-style: "
+        "normal; }</style>\n"
+        "<style global>.shared-reset { margin: 0; }</style>\n"
+        "<script scoped lang=\"ts\">\n"
+        "const h = root.querySelector<HTMLElement>('h2')!;\n"
+        "const label: string = h.textContent ?? '';\n"
+        "root.dataset.label = label;\n"
+        "</script>\n"
+        "<script src=\"/static/widget.js\"></script>\n");
+
+    write_file(site / "src/pages/index.html",
+        "<wm-comp src=\"/base.html\" title=\"Home\">\n"
+        "<p class=\"lead\">Intro</p>\n"
+        "<wm-comp src=\"/card.html\" title=\"One\"><p>Slotted "
+        "<em>A</em></p></wm-comp>\n"
+        "<wm-comp src=\"/card.html\" title=\"Two\"><p>Slotted "
+        "<em>B</em></p></wm-comp>\n"
+        "<wm-comp src=\"/card.html\" title=\"Three\"><p>Slotted "
+        "<em>C</em></p></wm-comp>\n"
+        "<style>.lead { color: navy; }</style>\n"
+        "<script lang=\"ts\">const n: number = 42; console.log(n);</script>\n"
+        "<script type=\"application/ld+json\">{\"@type\":\"WebSite\"}"
+        "</script>\n"
+        "<script inline>window.__EARLY = true;</script>\n"
+        "</wm-comp>\n");
+
+    wm::BuildOptions opts;
+    opts.input_dir  = site;
+    opts.output_dir = out;
+    opts.run_npm    = false;
+
+    const auto built = wm::build_site(opts);
+    REQUIRE(built.has_value());
+
+    const std::string html    = read_all(out / "index.html");
+    const std::string card_id = wm::make_scope_id("src/comp/card.html");
+    const std::string page_id = wm::make_scope_id("src/pages/index.html");
+
+    const std::size_t head_end = html.find("</head>");
+    const std::size_t body_end = html.rfind("</body>");
+    REQUIRE(head_end != std::string::npos);
+    REQUIRE(body_end != std::string::npos);
+
+    auto count_occurrences = [](std::string_view hay, std::string_view needle) {
+        std::size_t count = 0;
+        std::size_t pos   = 0;
+        while ((pos = hay.find(needle, pos)) != std::string_view::npos) {
+            ++count;
+            pos += needle.size();
+        }
+        return count;
+    };
+
+    // Styles hoisted before </head> and deduplicated across 3 card instances.
+    const std::string card_style_marker
+        = "<style data-wm-scope=\"" + card_id + "\">";
+    const std::string page_style_marker
+        = "<style data-wm-scope=\"" + page_id + "\">";
+    CHECK(count_occurrences(html, card_style_marker) == 1);
+    CHECK(html.find(card_style_marker) < head_end);
+    CHECK(count_occurrences(html, "<style>.shared-reset { margin: 0; }</style>")
+        == 1);
+    CHECK(html.find("<style>.shared-reset { margin: 0; }</style>") < head_end);
+    CHECK(count_occurrences(html, page_style_marker) == 1);
+    CHECK(html.find(page_style_marker) < head_end);
+    CHECK(html.find(".card[data-wm-" + card_id + "] em { font-style: normal; }")
+        != std::string::npos);
+
+    // Element stamping + slot isolation.
+    CHECK(html.find("<div class=\"card\" data-wm-" + card_id + " data-wm-"
+              + card_id + "-root>")
+        != std::string::npos);
+    CHECK(html.find("<h2 data-wm-" + card_id + ">") != std::string::npos);
+    CHECK(html.find("<h2 data-wm-" + card_id + " data-wm-" + card_id + "-root>")
+        == std::string::npos);
+    CHECK(html.find("<p class=\"lead\" data-wm-" + page_id + ">")
+        != std::string::npos);
+    CHECK(html.find("<p data-wm-" + page_id + ">Slotted <em data-wm-" + page_id
+              + ">A</em></p>")
+        != std::string::npos);
+    CHECK(html.find("<p data-wm-" + card_id + ">") == std::string::npos);
+
+    // Scripts: head script stays in <head>; body scripts hoisted before </body>
+    // and deduplicated; TS stripped; JSON-LD & inline scripts stay untouched.
+    CHECK(html.find("<script>window.__HEAD_INIT = 1;</script>") < head_end);
+    const std::string scoped_wrap = "document.querySelectorAll('[data-wm-"
+        + card_id + "-root]').forEach((root) => {";
+    CHECK(count_occurrences(html, scoped_wrap) == 1);
+    CHECK(html.find(scoped_wrap) > head_end);
+    CHECK(html.find(scoped_wrap) < body_end);
+    CHECK(html.find("<HTMLElement>") == std::string::npos);
+    CHECK(html.find(": string") == std::string::npos);
+    CHECK(html.find(": number") == std::string::npos);
+    CHECK(html.find("lang=\"ts\"") == std::string::npos);
+    CHECK(count_occurrences(html, "<script src=\"/static/widget.js\"></script>")
+        == 1);
+    CHECK(html.find("(() => {\nconst n") != std::string::npos);
+    CHECK(html.find("<script type=\"application/ld+json\">"
+                    "{\"@type\":\"WebSite\"}</script>")
+        != std::string::npos);
+    CHECK(html.find("<script>window.__EARLY = true;</script>")
+        != std::string::npos);
+
+    // Unsupported TS construct fails the build with a clear error.
+    write_file(site / "src/pages/bad.html",
+        "<wm-comp src=\"/base.html\" title=\"Bad\">"
+        "<script lang=\"ts\">enum Mode { A, B }</script></wm-comp>\n");
+    const auto bad_build = wm::build_site(opts);
+    CHECK_FALSE(bad_build.has_value());
+    if (!bad_build.has_value()) {
+        CHECK(bad_build.error().message.find("enum") != std::string::npos);
+    }
+}
+
+TEST_CASE("wm-iter where/cond/value, group, split, and wm-emit work uniformly "
+          "across files, json, and phases")
+{
+    TempDir tmp("wmake_test_general_iter_emit");
+    const auto site = tmp.path / "site";
+    const auto out  = tmp.path / "out";
+
+    write_file(site / "src/comp/base.html",
+        "<!DOCTYPE html><html><head>"
+        "<title><wm-meta key=\"title\" default=\"Site\" /></title>"
+        "<link rel=\"canonical\" href=\"https://example.com<wm-meta key='url' "
+        "/>\">"
+        "</head><body><wm-comp-body /></body></html>\n");
+
+    write_file(site / "src/pages/blog/[each].html",
+        "<wm-comp src=\"/base.html\" title=\"<wm-meta key='title' />\">"
+        "<h1><wm-meta key=\"title\" /></h1>"
+        "<wm-if cond=\"contains\" type=\"page\" key=\"tags\" value=\"c\">"
+        "<span class=\"is-c\">C</span>"
+        "</wm-if>"
+        "<wm-md />"
+        "</wm-comp>\n");
+
+    write_file(site / "src/pages/blog/[list].html",
+        "<p><wm-meta key=\"page_num\" />/<wm-meta key=\"page_count\" /></p>"
+        "<ul><wm-iter where=\"featured\" value=\"true\" sort=\"order\" "
+        "paginate=\"1\">"
+        "<li><wm-meta key=\"slug\" /></li>"
+        "</wm-iter></ul>\n");
+
+    write_file(site / "src/pages/blog/a.md",
+        "---\ntitle: Alpha\norder: 1\nauthor: Ada, PhD\nfeatured: true\n"
+        "tags: c, rust\n---\nA\n");
+    write_file(site / "src/pages/blog/b.md",
+        "---\ntitle: Beta\norder: 2\nauthor: Bob\nfeatured: false\n"
+        "tags: cpp, css\n---\nB\n");
+    write_file(site / "src/pages/blog/c.md",
+        "---\ntitle: Gamma\norder: 3\nauthor: Ada, PhD\nfeatured: true\n"
+        "tags: cpp\n---\nC\n");
+
+    write_file(site / "data/products.json",
+        R"([
+          {"id": "kb", "name": "Keyboard", "price": 120, "tags": ["hw", "desk"]},
+          {"id": "ms", "name": "Mouse", "price": 45, "tags": ["hw"]},
+          {"id": "ebook", "name": "Guide", "price": 15, "tags": ["docs"]}
+        ])");
+
+    // Non-tag grouping with sep="" (preserves comma inside author name)
+    write_file(site / "src/pages/authors/index.html",
+        "<wm-comp src=\"/base.html\" title=\"Authors\">"
+        "<ul><wm-iter src=\"/blog\" depth=\"1\" group=\"author\" sep=\"\" "
+        "sort=\"-item_count\">"
+        "<li><wm-meta key=\"value\" /> (<wm-meta key=\"item_count\" />)</li>"
+        "</wm-iter></ul></wm-comp>\n");
+
+    // JSON filtering + <wm-emit slug> with isolated <style> hoisting
+    write_file(site / "src/pages/products/index.html",
+        "<wm-comp src=\"/base.html\" title=\"Products\">"
+        "<ul><wm-iter type=\"json\" src=\"data/products.json\" where=\"tags\" "
+        "cond=\"contains\" value=\"hw\" sort=\"-price\">"
+        "<li><a href=\"/products/<wm-meta key='id' />/\"><wm-meta key=\"name\" "
+        "/></a></li>"
+        "<wm-emit slug=\"<wm-meta key='id' />\">"
+        "<wm-comp src=\"/base.html\" title=\"<wm-meta key='name' />\">"
+        "<h1 class=\"prod\"><wm-meta key=\"name\" /></h1>"
+        "<style>.prod { color: green; }</style>"
+        "</wm-comp>"
+        "</wm-emit>"
+        "</wm-iter></ul></wm-comp>\n");
+
+    // [post] emitting per-tag XML feeds via <wm-emit path>
+    write_file(site / "src/pages/feeds[post].xml",
+        "<feeds><wm-iter src=\"/blog\" depth=\"1\" accept=\"*.html\" "
+        "ignore=\"index.html\" group=\"tags\">"
+        "<feed name=\"<wm-meta key='slug' />\" />"
+        "<wm-emit path=\"feeds/<wm-meta key='slug' />.xml\">"
+        "<tag><wm-meta key=\"value\" /></tag>"
+        "</wm-emit>"
+        "</wm-iter></feeds>\n");
+
+    write_file(site / "src/pages/sitemap[post].xml",
+        "<urls><wm-iter src=\".\" depth=\"0\" accept=\"*.html\">"
+        "<u href=\"<wm-meta key='url' />\" />"
+        "</wm-iter></urls>\n");
+
+    wm::BuildOptions opts;
+    opts.input_dir  = site;
+    opts.output_dir = out;
+    opts.run_npm    = false;
+
+    const auto built = wm::build_site(opts);
+    REQUIRE(built.has_value());
+
+    // <wm-if cond="contains"> matches exact item "c", not "cpp"/"css"
+    CHECK(read_all(out / "blog/a/index.html").find("class=\"is-c\"")
+        != std::string::npos);
+    CHECK(read_all(out / "blog/b/index.html").find("class=\"is-c\"")
+        == std::string::npos);
+
+    // Filtered pagination: 2 featured posts (a, c) with paginate=1 -> 2 pages
+    CHECK(built->list_pages == 2);
+    CHECK(read_all(out / "blog/index.html").find("<p>1/2</p>")
+        != std::string::npos);
+    CHECK(read_all(out / "blog/index.html").find("<li>a</li>")
+        != std::string::npos);
+    CHECK(read_all(out / "blog/2/index.html").find("<li>c</li>")
+        != std::string::npos);
+
+    // Non-tag grouping with sep="" keeps "Ada, PhD" intact
+    const std::string authors = read_all(out / "authors/index.html");
+    CHECK(authors.find("<li>Ada, PhD (2)</li>") != std::string::npos);
+    CHECK(authors.find("<li>Bob (1)</li>") != std::string::npos);
+
+    // JSON where+contains+sort + <wm-emit slug> with isolated <style> & url
+    const std::string prod_idx = read_all(out / "products/index.html");
+    CHECK(prod_idx.find("Keyboard") != std::string::npos);
+    CHECK(prod_idx.find("Mouse") != std::string::npos);
+    CHECK(prod_idx.find("Guide") == std::string::npos);
+    CHECK(prod_idx.find(".prod") == std::string::npos);
+
+    const std::string kb = read_all(out / "products/kb/index.html");
+    CHECK(kb.find("https://example.com/products/kb/") != std::string::npos);
+    CHECK(kb.find("<style data-wm-scope=") != std::string::npos);
+    CHECK(kb.find("<h1 class=\"prod\" data-wm-") != std::string::npos);
+    CHECK(std::filesystem::exists(out / "products/ms/index.html"));
+    CHECK_FALSE(std::filesystem::exists(out / "products/ebook/index.html"));
+
+    // Emitted pages appear in sitemap[post].xml and [post] <wm-emit path> works
+    const std::string sitemap = read_all(out / "sitemap.xml");
+    CHECK(sitemap.find("href=\"/products/kb/\"") != std::string::npos);
+    CHECK(sitemap.find("href=\"/products/ms/\"") != std::string::npos);
+    CHECK(read_all(out / "feeds/cpp.xml") == "<tag>cpp</tag>");
+    CHECK(read_all(out / "feeds/c.xml") == "<tag>c</tag>");
+
+    // Pruning removes stale emitted files when source JSON shrinks
+    write_file(site / "data/products.json",
+        R"([{"id": "kb", "name": "Keyboard", "price": 120, "tags": ["hw"]}])");
+    const auto rebuilt = wm::build_site(opts);
+    REQUIRE(rebuilt.has_value());
+    CHECK_FALSE(std::filesystem::exists(out / "products/ms/index.html"));
+    CHECK(rebuilt->pruned_files >= 1);
+
+    // Duplicate emitted output path fails the build
+    write_file(site / "data/products.json",
+        R"([
+          {"id": "kb", "name": "K1", "price": 10, "tags": ["hw"]},
+          {"id": "kb", "name": "K2", "price": 20, "tags": ["hw"]}
+        ])");
+    const auto dup = wm::build_site(opts);
+    CHECK_FALSE(dup.has_value());
+    if (!dup.has_value()) {
+        CHECK(dup.error().message.find("Duplicate output path")
+            != std::string::npos);
+    }
+
+    // Nested <wm-emit> fails the build cleanly
+    write_file(site / "data/products.json",
+        R"([{"id": "kb", "name": "Keyboard", "price": 120, "tags": ["hw"]}])");
+    write_file(site / "src/pages/nested.html",
+        "<wm-emit slug=\"outer\"><wm-emit slug=\"inner\">x</wm-emit>"
+        "</wm-emit>\n");
+    const auto nested = wm::build_site(opts);
+    CHECK_FALSE(nested.has_value());
+    if (!nested.has_value()) {
+        CHECK(nested.error().message.find("Nested <wm-emit>")
+            != std::string::npos);
+    }
 }

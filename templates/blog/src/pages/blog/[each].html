@@ -20,8 +20,8 @@
       </div>
       <wm-if cond="exist" type="page" key="tags">
         <div class="tag-list">
-          <wm-iter type="tags">
-            <a class="tag" href="<wm-meta key='tag_url' />">#<wm-meta key="tag" /></a>
+          <wm-iter type="split" key="tags">
+            <a class="tag" href="/tags/<wm-meta key='slug' />/">#<wm-meta key="value" /></a>
           </wm-iter>
         </div>
       </wm-if>

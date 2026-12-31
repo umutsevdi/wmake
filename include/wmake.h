@@ -36,12 +36,6 @@ struct HeadingEntry {
     std::string text;
 };
 
-struct TagSummary {
-    std::string display;
-    std::string slug;
-    std::size_t count = 0;
-};
-
 struct MarkdownDoc {
     std::filesystem::path rel_path;
     std::filesystem::path rel_dir;
@@ -52,6 +46,12 @@ struct MarkdownDoc {
     std::unordered_map<std::string, std::string> meta;
     std::string html;
     std::vector<HeadingEntry> headings;
+    bool has_highlighted_code = false;
+};
+
+struct HighlightResult {
+    std::string html;
+    std::string lang;
 };
 
 enum EscapeMode : std::uint8_t {
@@ -74,6 +74,23 @@ struct PaginationSpec {
     std::size_t total_items = 0;
 };
 
+struct EmittedFile {
+    std::filesystem::path logical_rel;
+    std::filesystem::path out_rel;
+    std::string content;
+};
+
+struct EmittedCollector {
+    std::mutex mutex;
+    std::vector<EmittedFile> files;
+
+    void add(EmittedFile file)
+    {
+        std::scoped_lock lock(mutex);
+        files.push_back(std::move(file));
+    }
+};
+
 struct RenderContext {
     const std::vector<MarkdownDoc>& docs;
     const ComponentMap& components;
@@ -84,9 +101,9 @@ struct RenderContext {
     std::string source_name            = "";
     std::filesystem::path input_dir    = ".";
     PaginationState pagination         = { };
-    std::string tag_filter             = "";
     std::uint32_t base_line            = 0;
     const EnvMap* dotenv               = nullptr;
+    EmittedCollector* emitted          = nullptr;
 };
 
 struct BuildOptions {
@@ -105,7 +122,7 @@ struct BuildStats {
     std::size_t regular_pages = 0;
     std::size_t each_pages    = 0;
     std::size_t list_pages    = 0;
-    std::size_t tag_pages     = 0;
+    std::size_t emitted_pages = 0;
     std::size_t post_pages    = 0;
     std::size_t pruned_files  = 0;
     std::vector<std::string> warnings;
@@ -346,10 +363,8 @@ void print_ok(std::string_view message);
 
 [[nodiscard]] std::string slugify(std::string_view text);
 
-[[nodiscard]] std::vector<std::string> split_tags(std::string_view raw);
-
-[[nodiscard]] std::vector<TagSummary> collect_site_tags(
-    std::span<const MarkdownDoc> docs);
+[[nodiscard]] std::vector<std::string> split_delimited(
+    std::string_view raw, std::string_view sep = ",");
 
 [[nodiscard]] std::filesystem::path clean_html_out_rel(
     const std::filesystem::path& page_rel);
@@ -363,6 +378,23 @@ void print_ok(std::string_view message);
 [[nodiscard]] std::expected<void, std::string> validate_route_frontmatter(
     const std::unordered_map<std::string, std::string>& meta,
     std::string_view source_label);
+
+[[nodiscard]] bool syntax_language_supported(std::string_view lang);
+
+[[nodiscard]] std::vector<std::string_view> syntax_supported_languages();
+
+[[nodiscard]] std::optional<HighlightResult> highlight_code_html(
+    std::string_view code, std::string_view lang);
+
+[[nodiscard]] std::string_view syntax_default_stylesheet() noexcept;
+
+[[nodiscard]] std::string make_scope_id(std::string_view source_name);
+
+[[nodiscard]] std::string scope_css(
+    std::string_view css, std::string_view scope_id);
+
+[[nodiscard]] std::expected<std::string, std::string> strip_typescript(
+    std::string_view ts_code);
 
 [[nodiscard]] std::string render_markdown(std::string_view body);
 

@@ -34,7 +34,7 @@ my-site/
 
 - **`static/`**: Assets copied as-is (CSS, images, fonts, PDFs). Everything lands under `/static/...` so asset paths cannot collide with page routes.
 - **`src/comp/`**: Reusable HTML files (page layouts, navbars, footers, cards). They are never emitted as standalone pages; they are only rendered when included by a page or another component.
-- **`src/pages/`**: Output routes. `.html` files become pages, `.md` files render through `[each].html`, `[list].html` becomes the directory index, `[tag].html` generates tag archive pages, and `[pre]`/`[post]` files produce feeds or auxiliary files.
+- **`src/pages/`**: Output routes. `.html` files become pages, `.md` files render through `[each].html`, `[list].html` becomes the directory index, and `[pre]`/`[post]` files run before/after main pages for feeds or auxiliary files.
 
 Other file types inside `src/` (such as `src/main.ts` or `src/styles.css`) are ignored by `wmake`, so TypeScript or Tailwind source files can live directly in `src/`.
 
@@ -46,7 +46,6 @@ Other file types inside `src/` (such as `src/main.ts` or `src/styles.css`) are i
 | `src/pages/about.html` | `out/about/index.html` (`/about/`) | Clean URLs by default (`404.html` stays `out/404.html`) |
 | `src/pages/blog/[each].html` + `src/pages/blog/post.md` | `out/blog/post/index.html` (`/blog/post/`) | `[each].html` applies to `.md` files in the **same folder** |
 | `src/pages/blog/[list].html` | `out/blog/index.html` (`/blog/`) | Cannot coexist with `src/pages/blog/index.html`; supports `paginate="N"` (`/blog/2/`, `/blog/3/`, ...) |
-| `src/pages/tags/[tag].html` | `out/tags/<tag>/index.html` (`/tags/<tag>/`) | Emits one page per unique tag found in frontmatter `tags:` |
 | `src/pages/sitemap[post].xml` | `out/sitemap.xml` | Runs after main pages and iterates generated files in `out/` |
 
 If a `.md` file sits in a folder without `[each].html`, the build fails with an error instead of silently skipping the post. When you delete a source page or static file and rebuild, `wmake` removes the stale output file and any empty directories from `out/`.
@@ -101,6 +100,16 @@ When `wmake` builds `out/about/index.html`:
 - **Named slots**: A layout can define extra slots with `<wm-comp-body name="head" />`, and callers fill them with `<wm-slot name="head">...</wm-slot>` (for example, page-specific `<link>` or `<meta>` tags).
 - **Cycle detection**: Circular includes (`a.html` -> `b.html` -> `a.html`) fail the build with `file:line:col`.
 
+### Scoped Styles and Scripts (`<style>` and `<script>`)
+
+Components in `src/comp/` and pages in `src/pages/` can co-locate their own `<style>` and `<script>` tags with zero bundler setup:
+
+- **`<style>` (scoped & hoisted)**: Selectors are scoped to that file's elements via `data-wm-<id>` (never leaking into `<wm-comp-body />` slots), `@keyframes` names are isolated automatically, and the tag is deduplicated and hoisted before `</head>`. Use `:global(...)` inside a scoped rule to style slotted or Markdown markup (e.g. `.prose :global(h2)`).
+- **`<style global>` / `<style inline>`**: `global` hoists and deduplicates without scoping; `inline` keeps the tag verbatim at its call site.
+- **`<script>` (isolated & hoisted)**: Body scripts are deduplicated per file, wrapped in an IIFE (or left module-scoped for `type="module"`), and hoisted before `</body>`. External `<script src="...">` tags are deduplicated by `src`. Scripts inside `<head>`, `<script inline>`, and non-JS data blocks (`type="application/ld+json"`) stay in place.
+- **`<script scoped>`**: Runs once per component instance with `root` bound to each top-level element of that component (`document.querySelectorAll('[data-wm-<id>-root]').forEach((root) => { ... })`).
+- **`<script lang="ts">`**: TypeScript type annotations (`interface`, `type`, `: Type`, `<T>`, `as`, `satisfies`, `!`) are stripped natively at build time with zero Node/JS tooling. Runtime-emitting TS constructs (`enum`, `namespace`, constructor parameter properties) fail the build with a diagnostic.
+
 ## Markdown Collections (`[each].html` and `[list].html`)
 
 To build a blog, docs section, or portfolio, place Markdown files alongside `[each].html` and `[list].html`.
@@ -127,9 +136,9 @@ Alongside your frontmatter keys, `wmake` computes these keys for every Markdown 
 - **`slug`**: Filename without extension (e.g. `my-first-post`), or set `slug: custom-name` in frontmatter to change both the output path and `url`.
 - **`word_count`** and **`reading_time`**: Computed from the Markdown body (e.g. `"3 min read"`).
 - **`prev_url` / `prev_title`** and **`next_url` / `next_title`**: Links to adjacent posts in the same folder ordered naturally by `order` (if present), otherwise `date`, otherwise path — or set `pager_sort: order` / `pager_sort: -date` in `[each].html`'s frontmatter.
-- **Tags (`<wm-iter type="tags">`)**: Loops over the current post's tags (or all site tags with `scope="site"`), exposing `tag`, `tag_slug`, `tag_url` (`/tags/<slug>/`), and `tag_count`.
 - **Heading anchors and `<wm-toc />`**: Markdown headings receive unique `id="..."` attributes, and `<wm-toc min="2" max="4" />` generates a table of contents for the post.
-- **Drafts**: Setting `draft: true` excludes the post from `wmake build` (including `[list]`, `[tag]`, RSS, and sitemaps) while keeping it visible in `wmake serve` and `wmake build --drafts`.
+- **Syntax highlighting**: Fenced code blocks with a recognized language tag (e.g. `cpp`, `html`, `css`, `js`, `ts`, `tsx`, `rust`, `go`, `python`, `bash`, `json`, `yaml`, `toml`, `xml`, `java`, `csharp`, `swift`, `dart`, `php`, `lua`, `cmake`, `make`, `dockerfile`, `powershell`, `markdown`) are highlighted at build time with zero client-side JS. Pages with highlighted code automatically receive light/dark default styles driven by 9 CSS variables you can override in `:root`: `--wm-code-bg`, `--wm-code-fg`, `--wm-code-font`, `--wm-color-keyword`, `--wm-color-class`, `--wm-color-function`, `--wm-color-string`, `--wm-color-number`, and `--wm-color-comment`.
+- **Drafts**: Setting `draft: true` excludes the post from `wmake build` (including `[list]`, RSS, and sitemaps) while keeping it visible in `wmake serve` and `wmake build --drafts`.
 
 ### 2. Per-post template (`[each].html`)
 
@@ -200,17 +209,36 @@ Scan nested subdirectories (e.g. `src/pages/blog/2026/*.md`):
 
 | Attribute | Default | Behavior |
 | --- | --- | --- |
-| `type` | `files` | `files`, `tags`, or `json` |
+| `type` | `files` | `files`, `split`, or `json` |
 | `src` | `.` | Starting folder for `files`, or local file / `http(s)://` URL for `type="json"` (optional when nested inside an outer JSON loop) |
-| `key` | *(root)* | For `type="json"`: dotted path to an array (e.g. `assets` or `data.items`) |
+| `key` | *(root)* | For `type="split"`: metadata key to split; for `type="json"`: dotted path to an array (e.g. `assets` or `data.items`) |
 | `depth` | `1` | `1` = same folder, `2` = one subdir level deep, `0` = unlimited |
 | `accept` | `*.md` | Comma-separated glob patterns (`*`, `?`) to include |
 | `ignore` | *(empty)* | Comma-separated glob patterns to exclude |
+| `where` / `cond` / `value` | *(off)* | Filter matched items before `group`, `sort`, `limit`, and `paginate` using `<wm-if>`'s `cond` operators (`exist`, `eq`, `neq`, `match`, `contains`, `gt`, `gte`, `lt`, `lte`; `cond` defaults to `eq` when `value` is given, `exist` when omitted) |
+| `group` / `sep` | *(off)* / `,` | Reduce matched files into unique values of any frontmatter key (`value`, `slug`, `item_count`); pass `sep=""` for unsplit strings |
 | `sort` | *(path asc)* | Natural-sorted key ascending (`order`, `date`) or descending (`-date`); warns when items lack the key |
 | `limit` | *(unlimited)* | Maximum items to emit (applied after `sort`) |
 | `paginate` | *(off)* | On `[list].html`, splits items across `/blog/`, `/blog/2/`, ... and exposes `page_num`, `page_count`, `prev_page_url`, and `next_page_url` |
 
-Every `<wm-iter>` loop (`files`, `tags`, and `json`) also exposes loop metadata via `<wm-meta>` and `<wm-if>`: `index` (0-based), `index1` (1-based), `first` (`true`/`false`), `last` (`true`/`false`), and `count`.
+Every `<wm-iter>` loop (`files`, `split`, and `json`) also exposes loop metadata via `<wm-meta>` and `<wm-if>`: `index` (0-based), `index1` (1-based), `first` (`true`/`false`), `last` (`true`/`false`), and `count`.
+
+Generate standalone pages or auxiliary files from any `<wm-iter>` loop with `<wm-emit>` (`slug="..."` for a clean HTML route, or `path="..."` for an exact output path):
+
+```html
+<!-- src/pages/tags/index.html renders /tags/ AND emits /tags/<slug>/ for each tag -->
+<wm-iter src="/" depth="0" group="tags" sort="-item_count">
+  <a href="/tags/<wm-meta key='slug' />/">#<wm-meta key="value" /> (<wm-meta key="item_count" />)</a>
+  <wm-emit slug="<wm-meta key='slug' />">
+    <wm-comp src="/base.html" title="#<wm-meta key='value' />">
+      <h1>#<wm-meta key="value" /></h1>
+      <wm-iter src="/" depth="0" where="tags" cond="contains" value="<wm-meta key='value' />" sort="-date">
+        <wm-comp src="/blog/card.html" />
+      </wm-iter>
+    </wm-comp>
+  </wm-emit>
+</wm-iter>
+```
 
 Iterate over a local JSON file or remote JSON API (including nested arrays):
 
@@ -261,7 +289,7 @@ To silence a warning for an optional key, pass `default="..."` or wrap it in `<w
 ```
 
 - **`type`**: optional (defaults to `comp` then `page`, matching `<wm-meta>`), or explicitly `page`, `comp`, `env`, or `slot` (omit `key` to test the default `<wm-comp-body />` slot).
-- **`cond`**: `exist`, `eq`, `neq`, `match` (comma-separated glob patterns), `gt`, `gte`, `lt`, or `lte` (numeric/natural compare).
+- **`cond`**: `exist`, `eq`, `neq`, `match` (comma-separated glob patterns), `contains` (exact comma-separated item/slug match), `gt`, `gte`, `lt`, or `lte` (numeric/natural compare).
 
 ### `<wm-getenv>`
 
@@ -290,7 +318,7 @@ Content is inserted verbatim by default; add `escape="true"` to HTML-escape it.
 `wmake` runs builds in three phases:
 
 1. **`[pre]` phase**: Files named `<name>[pre].<ext>` run first, and `<wm-iter>` iterates source files in `src/pages/`.
-2. **Main phase**: Copies `static/` and renders regular `.html`, `[each].html`, `[list].html`, and `[tag].html` pages.
+2. **Main phase**: Copies `static/` and renders regular `.html`, `[each].html`, and `[list].html` pages (plus any files emitted via `<wm-emit>`).
 3. **`[post]` phase**: Files named `<name>[post].<ext>` run last, strip `[post]` from the output filename, and `<wm-iter>` iterates generated files in `out/` (preserving frontmatter metadata on Markdown-generated HTML pages).
 
 This lets you generate `sitemap.xml` and `rss.xml` directly as templates:
@@ -364,8 +392,9 @@ Run `wmake build` for production. It sets `WMAKE_MODE=build` (enabling CSS/JS mi
 | `<wm-comp src="..." [arg="..."]>...</wm-comp>` | Invoke a component or layout from `src/comp/` |
 | `<wm-comp-body [name="..."] />` | Insert caller's default or named slot inside a component |
 | `<wm-slot name="...">...</wm-slot>` | Fill a named slot inside `<wm-comp>` |
-| `<wm-iter [type="files\|tags\|json"] [src] [key] [depth] [accept] [ignore] [sort] [limit] [paginate]>...</wm-iter>` | Repeat block per file, tag, or JSON array item |
-| `<wm-if cond="exist\|eq\|neq\|match\|gt\|gte\|lt\|lte" [type="page\|comp\|env\|slot"] [key="..."] [value="..."]>` | Conditional block |
+| `<wm-iter [type="files\|split\|json"] [src] [key] [depth] [accept] [ignore] [where] [cond] [value] [group] [sep] [sort] [limit] [paginate]>...</wm-iter>` | Repeat block per file, grouped value, delimited item, or JSON array item |
+| `<wm-emit slug="..."\|path="...">...</wm-emit>` | Emit rendered body as a standalone file in `out/` |
+| `<wm-if cond="exist\|eq\|neq\|match\|contains\|gt\|gte\|lt\|lte" [type="page\|comp\|env\|slot"] [key="..."] [value="..."]>` | Conditional block |
 | `<wm-else>...</wm-else>` | Optional fallback inside `<wm-if>` |
 | `<wm-getenv key="..." [default="..."] [raw="true"] />` | Insert OS or `.env` environment variable |
 | `<wm-fetch src="..." [default="..."] [escape="true"] />` | Inject local file or HTTP(S) URL at build time |

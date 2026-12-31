@@ -4,7 +4,6 @@
 #include <cmark-gfm-extension_api.h>
 #include <cmark-gfm.h>
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -14,13 +13,11 @@
 #include <format>
 #include <memory>
 #include <mutex>
-#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -72,7 +69,64 @@ namespace {
     struct RenderedMarkdown {
         std::string html;
         std::vector<HeadingEntry> headings;
+        bool has_highlighted_code = false;
     };
+
+    bool highlight_code_blocks(cmark_node* document)
+    {
+        std::vector<cmark_node*> blocks;
+        auto free_iter = [](cmark_iter* it) noexcept { cmark_iter_free(it); };
+        std::unique_ptr<cmark_iter, decltype(free_iter)> iter(
+            cmark_iter_new(document), free_iter);
+
+        cmark_event_type ev = CMARK_EVENT_NONE;
+        while ((ev = cmark_iter_next(iter.get())) != CMARK_EVENT_DONE) {
+            if (ev != CMARK_EVENT_ENTER) {
+                continue;
+            }
+            cmark_node* node = cmark_iter_get_node(iter.get());
+            if (cmark_node_get_type(node) == CMARK_NODE_CODE_BLOCK) {
+                blocks.push_back(node);
+            }
+        }
+
+        bool any_highlighted = false;
+        for (cmark_node* node : blocks) {
+            const char* fence = cmark_node_get_fence_info(node);
+            if (fence == nullptr || *fence == '\0') {
+                continue;
+            }
+            const char* lit = cmark_node_get_literal(node);
+            const std::string_view code
+                = lit != nullptr ? std::string_view(lit) : std::string_view { };
+            auto hl = highlight_code_html(code, fence);
+            if (!hl.has_value()) {
+                continue;
+            }
+
+            std::string html;
+            html.reserve(hl->html.size() + hl->lang.size() * 2 + 64);
+            html.append("<pre class=\"wm-code\" data-lang=\"");
+            html.append(hl->lang);
+            html.append("\"><code class=\"language-");
+            html.append(hl->lang);
+            html.append("\">");
+            html.append(hl->html);
+            html.append("</code></pre>\n");
+
+            cmark_node* replacement = cmark_node_new(CMARK_NODE_HTML_BLOCK);
+            if (replacement != nullptr) {
+                cmark_node_set_literal(replacement, html.c_str());
+                if (cmark_node_replace(node, replacement) != 0) {
+                    cmark_node_free(node);
+                    any_highlighted = true;
+                } else {
+                    cmark_node_free(replacement);
+                }
+            }
+        }
+        return any_highlighted;
+    }
 
     std::string extract_heading_text(cmark_node* heading)
     {
@@ -214,7 +268,8 @@ namespace {
             throw std::runtime_error("Failed to parse markdown document");
         }
 
-        auto headings = collect_headings(document.get());
+        auto headings              = collect_headings(document.get());
+        const bool has_highlighted = highlight_code_blocks(document.get());
 
         std::unique_ptr<char, decltype(free_cstr)> rendered(
             cmark_render_html(document.get(), CMARK_OPTIONS,
@@ -225,8 +280,9 @@ namespace {
         }
 
         RenderedMarkdown out;
-        out.html     = inject_heading_ids(rendered.get(), headings);
-        out.headings = std::move(headings);
+        out.html                 = inject_heading_ids(rendered.get(), headings);
+        out.headings             = std::move(headings);
+        out.has_highlighted_code = has_highlighted;
         return out;
     }
 
@@ -330,53 +386,30 @@ std::string slugify(std::string_view text)
     return out;
 }
 
-std::vector<std::string> split_tags(std::string_view raw)
+std::vector<std::string> split_delimited(
+    std::string_view raw, std::string_view sep)
 {
-    std::vector<std::string> tags;
+    std::vector<std::string> items;
+    if (sep.empty()) {
+        const std::string_view trimmed = trim_sv(raw);
+        if (!trimmed.empty()) {
+            items.emplace_back(trimmed);
+        }
+        return items;
+    }
     while (!raw.empty()) {
-        const std::size_t comma = raw.find(',');
+        const std::size_t pos = raw.find(sep);
         const std::string_view part
-            = comma == std::string_view::npos ? raw : raw.substr(0, comma);
+            = pos == std::string_view::npos ? raw : raw.substr(0, pos);
         const std::string_view trimmed = trim_sv(part);
         if (!trimmed.empty()) {
-            tags.emplace_back(trimmed);
+            items.emplace_back(trimmed);
         }
-        if (comma == std::string_view::npos) {
+        if (pos == std::string_view::npos) {
             break;
         }
-        raw.remove_prefix(comma + 1);
+        raw.remove_prefix(pos + sep.size());
     }
-    return tags;
-}
-
-std::vector<TagSummary> collect_site_tags(std::span<const MarkdownDoc> docs)
-{
-    std::vector<TagSummary> items;
-    std::unordered_map<std::string, std::size_t> by_slug;
-
-    for (const MarkdownDoc& doc : docs) {
-        const auto it = doc.meta.find("tags");
-        if (it == doc.meta.end()) {
-            continue;
-        }
-        std::unordered_set<std::string> seen_in_doc;
-        for (const std::string& raw : split_tags(it->second)) {
-            const std::string s = slugify(raw);
-            if (s.empty() || !seen_in_doc.insert(s).second) {
-                continue;
-            }
-            if (const auto found = by_slug.find(s); found != by_slug.end()) {
-                ++items[found->second].count;
-            } else {
-                by_slug.emplace(s, items.size());
-                items.push_back(TagSummary { raw, s, 1 });
-            }
-        }
-    }
-
-    std::ranges::sort(items, [](const TagSummary& a, const TagSummary& b) {
-        return a.slug < b.slug;
-    });
     return items;
 }
 
@@ -620,8 +653,9 @@ std::expected<MarkdownDoc, std::string> load_markdown_doc(
     doc.meta.insert_or_assign("slug", doc.slug);
     doc.meta.try_emplace("word_count", std::to_string(wc));
     doc.meta.try_emplace("reading_time", std::to_string(min) + " min read");
-    doc.html     = std::move(rendered.html);
-    doc.headings = std::move(rendered.headings);
+    doc.html                 = std::move(rendered.html);
+    doc.headings             = std::move(rendered.headings);
+    doc.has_highlighted_code = rendered.has_highlighted_code;
 
     return doc;
 }

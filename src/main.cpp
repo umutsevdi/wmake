@@ -174,10 +174,10 @@ int main(int argc, char** argv)
 
     wm::print_ok(
         std::format("built site -> {} ({} static, {} comps, {} pre, {} pages, "
-                    "{} md pages, {} lists, {} post, {} pruned)",
+                    "{} md pages, {} lists, {} emitted, {} post, {} pruned)",
             build_options.output_dir.string(), result->static_files,
             result->components, result->pre_pages, result->regular_pages,
-            result->each_pages, result->list_pages, result->post_pages,
-            result->pruned_files));
+            result->each_pages, result->list_pages, result->emitted_pages,
+            result->post_pages, result->pruned_files));
     return EXIT_SUCCESS;
 }

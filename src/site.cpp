@@ -64,7 +64,6 @@ namespace {
         std::vector<PageFile> regular_pages;
         std::vector<PageFile> each_templates;
         std::vector<PageFile> list_templates;
-        std::vector<PageFile> tag_templates;
         std::vector<PageFile> post_pages;
         std::vector<MdFileEntry> md_entries;
         std::unordered_set<std::string> dirs_with_index;
@@ -78,7 +77,6 @@ namespace {
         std::filesystem::path out_rel;
         MarkdownDoc page_meta;
         PaginationState pagination;
-        std::string tag_filter;
     };
 
     struct BuildDiagnostics {
@@ -461,9 +459,6 @@ namespace {
                         : rel_dir / "index.html";
                     plan.list_templates.push_back(PageFile { entry.path(), rel,
                         rel_dir, out_rel, { }, 0, { }, { } });
-                } else if (filename == "[tag].html") {
-                    plan.tag_templates.push_back(PageFile {
-                        entry.path(), rel, rel_dir, rel, { }, 0, { }, { } });
                 } else {
                     if (filename == "index.html") {
                         plan.dirs_with_index.insert(dir_key);
@@ -715,7 +710,7 @@ namespace {
         const std::vector<MarkdownDoc>& docs, const ComponentMap& components,
         const std::filesystem::path& input_dir,
         const std::filesystem::path& output_dir, const EnvMap& dotenv,
-        BuildDiagnostics& diag)
+        EmittedCollector* emitted, BuildDiagnostics& diag)
     {
         for (const PageFile& page : pages) {
             const MarkdownDoc* active
@@ -731,6 +726,7 @@ namespace {
                 .input_dir   = input_dir,
                 .base_line   = page.body_line_offset,
                 .dotenv      = &dotenv,
+                .emitted     = emitted,
             };
             enqueue_render_write(
                 pool, page.contents, output_dir / page.out_rel, ctx, diag);
@@ -741,7 +737,7 @@ namespace {
         const std::vector<MarkdownDoc>& docs, const ComponentMap& components,
         const std::filesystem::path& input_dir,
         const std::filesystem::path& output_dir, const EnvMap& dotenv,
-        BuildDiagnostics& diag)
+        EmittedCollector* emitted, BuildDiagnostics& diag)
     {
         for (const MarkdownDoc& doc : docs) {
             const PageFile& tmpl = plan.each_templates[plan.each_by_dir.at(
@@ -755,6 +751,7 @@ namespace {
                 .input_dir   = input_dir,
                 .base_line   = tmpl.body_line_offset,
                 .dotenv      = &dotenv,
+                .emitted     = emitted,
             };
             enqueue_render_write(pool, tmpl.contents, output_dir / doc.out_rel,
                 ctx, diag,
@@ -950,48 +947,12 @@ namespace {
         return jobs;
     }
 
-    std::expected<std::vector<DynamicPageJob>, std::string> build_tag_jobs(
-        SitePlan& plan, const std::vector<MarkdownDoc>& docs)
-    {
-        std::vector<DynamicPageJob> jobs;
-        if (plan.tag_templates.empty()) {
-            return jobs;
-        }
-
-        const auto tags = collect_site_tags(docs);
-        for (const PageFile& tmpl : plan.tag_templates) {
-            for (const TagSummary& summary : tags) {
-                const auto logical_rel = tmpl.rel_dir == "."
-                    ? std::filesystem::path(summary.slug + ".html")
-                    : tmpl.rel_dir / (summary.slug + ".html");
-                const auto out_rel     = clean_html_out_rel(logical_rel);
-                const std::string key  = out_rel.generic_string();
-                if (!plan.expected_outputs.insert(key).second) {
-                    return std::unexpected("Duplicate output path: " + key);
-                }
-
-                DynamicPageJob job;
-                job.tmpl       = &tmpl;
-                job.out_rel    = out_rel;
-                job.tag_filter = summary.slug;
-                job.page_meta  = make_file_artifact(logical_rel, out_rel);
-                job.page_meta.meta["tag"]       = summary.display;
-                job.page_meta.meta["tag_count"] = std::to_string(summary.count);
-                for (const auto& [k, v] : tmpl.frontmatter) {
-                    job.page_meta.meta.try_emplace(k, v);
-                }
-                jobs.push_back(std::move(job));
-            }
-        }
-        return jobs;
-    }
-
     void render_dynamic_jobs(ThreadPool& pool,
         const std::vector<DynamicPageJob>& jobs,
         const std::vector<MarkdownDoc>& docs, const ComponentMap& components,
         const std::filesystem::path& input_dir,
         const std::filesystem::path& output_dir, const EnvMap& dotenv,
-        BuildDiagnostics& diag)
+        EmittedCollector* emitted, BuildDiagnostics& diag)
     {
         for (const DynamicPageJob& job : jobs) {
             const RenderContext ctx {
@@ -1003,24 +964,55 @@ namespace {
                 = "src/pages/" + job.tmpl->rel_path.generic_string(),
                 .input_dir  = input_dir,
                 .pagination = job.pagination,
-                .tag_filter = job.tag_filter,
                 .base_line  = job.tmpl->body_line_offset,
                 .dotenv     = &dotenv,
+                .emitted    = emitted,
             };
             enqueue_render_write(
                 pool, job.tmpl->contents, output_dir / job.out_rel, ctx, diag);
         }
     }
 
+    std::expected<void, std::string> flush_emitted_files(
+        EmittedCollector& collector, SitePlan& plan,
+        const std::filesystem::path& output_dir,
+        std::vector<MarkdownDoc>* post_extra, std::size_t& emitted_count)
+    {
+        std::vector<EmittedFile> batch;
+        {
+            std::scoped_lock lock(collector.mutex);
+            batch.swap(collector.files);
+        }
+        for (const EmittedFile& file : batch) {
+            const std::string key = file.out_rel.generic_string();
+            if (!plan.expected_outputs.insert(key).second) {
+                return std::unexpected(
+                    std::format("Duplicate output path '{}': an emitted file "
+                                "collides with another page or asset.",
+                        key));
+            }
+            if (auto res = write_file(output_dir / file.out_rel, file.content);
+                !res) {
+                return std::unexpected(std::move(res.error()));
+            }
+            if (post_extra != nullptr) {
+                post_extra->push_back(
+                    make_file_artifact(file.logical_rel, file.out_rel));
+            }
+            ++emitted_count;
+        }
+        return { };
+    }
+
     std::vector<MarkdownDoc> build_post_artifacts(const SitePlan& plan,
         const std::vector<MarkdownDoc>& docs,
         const std::vector<DynamicPageJob>& list_jobs,
-        const std::vector<DynamicPageJob>& tag_jobs)
+        const std::vector<MarkdownDoc>& emitted_artifacts)
     {
         std::vector<MarkdownDoc> artifacts;
         artifacts.reserve(docs.size() + plan.regular_pages.size()
-            + list_jobs.size() + tag_jobs.size() + plan.pre_pages.size()
-            + plan.static_jobs.size());
+            + list_jobs.size() + emitted_artifacts.size()
+            + plan.pre_pages.size() + plan.static_jobs.size());
 
         for (const MarkdownDoc& doc : docs) {
             MarkdownDoc out_doc = doc;
@@ -1036,8 +1028,8 @@ namespace {
         for (const DynamicPageJob& job : list_jobs) {
             artifacts.push_back(job.page_meta);
         }
-        for (const DynamicPageJob& job : tag_jobs) {
-            artifacts.push_back(job.page_meta);
+        for (const MarkdownDoc& emitted : emitted_artifacts) {
+            artifacts.push_back(emitted);
         }
         for (const PageFile& page : plan.pre_pages) {
             artifacts.push_back(make_file_artifact(page.out_rel, page.out_rel));
@@ -1261,10 +1253,10 @@ std::expected<BuildStats, BuildError> build_site(const BuildOptions& options)
     }
 
     BuildDiagnostics diag;
-    std::size_t comp_count = 0;
-    std::size_t each_count = 0;
-    std::size_t list_count = 0;
-    std::size_t tag_count  = 0;
+    std::size_t comp_count    = 0;
+    std::size_t each_count    = 0;
+    std::size_t list_count    = 0;
+    std::size_t emitted_count = 0;
 
     {
         ThreadPool pool(options.threads);
@@ -1284,7 +1276,6 @@ std::expected<BuildStats, BuildError> build_site(const BuildOptions& options)
         enqueue_load_pages(pool, plan.regular_pages, diag, true);
         enqueue_load_pages(pool, plan.each_templates, diag, true);
         enqueue_load_pages(pool, plan.list_templates, diag, true);
-        enqueue_load_pages(pool, plan.tag_templates, diag, true);
         enqueue_load_pages(pool, plan.post_pages, diag, true);
 
         std::vector<MarkdownDoc> docs(plan.md_entries.size());
@@ -1369,41 +1360,50 @@ std::expected<BuildStats, BuildError> build_site(const BuildOptions& options)
         }
         const auto list_jobs = std::move(*list_jobs_res);
 
-        auto tag_jobs_res = build_tag_jobs(plan, docs);
-        if (!tag_jobs_res) {
-            return std::unexpected(
-                diag.take_error(std::move(tag_jobs_res.error())));
-        }
-        const auto tag_jobs = std::move(*tag_jobs_res);
+        EmittedCollector emitted;
+        std::vector<MarkdownDoc> emitted_artifacts;
 
         if (!plan.pre_pages.empty()) {
             const auto pre_sources = build_pre_sources(plan, docs);
             render_page_batch(pool, plan.pre_pages, pre_sources, components,
-                options.input_dir, options.output_dir, dotenv, diag);
+                options.input_dir, options.output_dir, dotenv, &emitted, diag);
             if (auto res = wait_or_error(pool, diag); !res) {
                 return std::unexpected(std::move(res.error()));
+            }
+            if (auto res = flush_emitted_files(emitted, plan,
+                    options.output_dir, &emitted_artifacts, emitted_count);
+                !res) {
+                return std::unexpected(diag.take_error(std::move(res.error())));
             }
         }
 
         render_page_batch(pool, plan.regular_pages, docs, components,
-            options.input_dir, options.output_dir, dotenv, diag);
+            options.input_dir, options.output_dir, dotenv, &emitted, diag);
         render_each_pages(pool, plan, docs, components, options.input_dir,
-            options.output_dir, dotenv, diag);
+            options.output_dir, dotenv, &emitted, diag);
         render_dynamic_jobs(pool, list_jobs, docs, components,
-            options.input_dir, options.output_dir, dotenv, diag);
-        render_dynamic_jobs(pool, tag_jobs, docs, components, options.input_dir,
-            options.output_dir, dotenv, diag);
+            options.input_dir, options.output_dir, dotenv, &emitted, diag);
         if (auto res = wait_or_error(pool, diag); !res) {
             return std::unexpected(std::move(res.error()));
         }
+        if (auto res = flush_emitted_files(emitted, plan, options.output_dir,
+                &emitted_artifacts, emitted_count);
+            !res) {
+            return std::unexpected(diag.take_error(std::move(res.error())));
+        }
 
         if (!plan.post_pages.empty()) {
-            const auto post_artifacts
-                = build_post_artifacts(plan, docs, list_jobs, tag_jobs);
+            const auto post_artifacts = build_post_artifacts(
+                plan, docs, list_jobs, emitted_artifacts);
             render_page_batch(pool, plan.post_pages, post_artifacts, components,
-                options.input_dir, options.output_dir, dotenv, diag);
+                options.input_dir, options.output_dir, dotenv, &emitted, diag);
             if (auto res = wait_or_error(pool, diag); !res) {
                 return std::unexpected(std::move(res.error()));
+            }
+            if (auto res = flush_emitted_files(
+                    emitted, plan, options.output_dir, nullptr, emitted_count);
+                !res) {
+                return std::unexpected(diag.take_error(std::move(res.error())));
             }
         }
 
@@ -1422,7 +1422,6 @@ std::expected<BuildStats, BuildError> build_site(const BuildOptions& options)
         comp_count = components.size();
         each_count = docs.size();
         list_count = list_jobs.size();
-        tag_count  = tag_jobs.size();
     }
 
     auto pruned
@@ -1447,7 +1446,7 @@ std::expected<BuildStats, BuildError> build_site(const BuildOptions& options)
     stats.regular_pages = plan.regular_pages.size();
     stats.each_pages    = each_count;
     stats.list_pages    = list_count;
-    stats.tag_pages     = tag_count;
+    stats.emitted_pages = emitted_count;
     stats.post_pages    = plan.post_pages.size();
     stats.pruned_files  = *pruned;
     stats.warnings      = std::move(diag.warnings);

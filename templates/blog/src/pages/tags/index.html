@@ -4,8 +4,22 @@
     <p>Browse all topics on __WM_SITE_TITLE__.</p>
   </section>
   <div class="tag-list">
-    <wm-iter type="tags" scope="site" sort="-tag_count">
-      <a class="tag" href="<wm-meta key='tag_url' />">#<wm-meta key="tag" /> (<wm-meta key="tag_count" />)</a>
+    <wm-iter src="/" depth="0" group="tags" sort="-item_count">
+      <a class="tag" href="/tags/<wm-meta key='slug' />/">#<wm-meta key="value" /> (<wm-meta key="item_count" />)</a>
+      <wm-emit slug="<wm-meta key='slug' />">
+        <wm-comp src="/base.html" title="#<wm-meta key='value' /> - __WM_SITE_TITLE__" desc="Posts tagged <wm-meta key='value' />">
+          <a class="back-link" href="/tags/">&larr; All tags</a>
+          <section class="hero">
+            <h1>#<wm-meta key="value" /></h1>
+            <p><wm-meta key="item_count" /> post(s) tagged with #<wm-meta key="value" />.</p>
+          </section>
+          <div class="post-list">
+            <wm-iter src="/" depth="0" where="tags" cond="contains" value="<wm-meta key='value' />" sort="-date">
+              <wm-comp src="/blog/card.html" />
+            </wm-iter>
+          </div>
+        </wm-comp>
+      </wm-emit>
     </wm-iter>
   </div>
 </wm-comp>

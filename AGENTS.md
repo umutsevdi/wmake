@@ -6,10 +6,10 @@
 
 ## Build & Layout
 
-- Keep CMake configuration in the single root `CMakeLists.txt`. Do not split it into helper `.cmake` modules or nested `CMakeLists.txt` files unless requested.
+- Keep CMake configuration in the root `CMakeLists.txt` plus the three focused modules under `cmake/` (`deps.cmake`, `grammars.cmake`, `templates.cmake`). Do not add nested `CMakeLists.txt` files unless requested.
 - Build with `cmake --preset debug && cmake --build --preset debug`.
 - Keep headers flat directly in `include/` (no `include/wmake/` subfolder) and implementations in `src/`.
-- Store `wmake init` starter templates as regular files under `templates/<name>/`; `CMakeLists.txt` embeds them into `embedded_templates.h` at build time.
+- Store `wmake init` starter templates as regular files under `templates/<name>/`; `cmake/templates.cmake` embeds them into `embedded_templates.h` at build time.
 - Group related declarations in `include/wmake.h` instead of splitting them across many tiny headers.
 - Keep function definitions in `.cpp` files unless they are `inline`, `constexpr`, or templates that must live in a header.
 - Keep all OS-specific code (Windows/macOS/POSIX process spawning, TTY checks, environment lookup) and shared file I/O in `src/platform.cpp`. Do not use Linux-only APIs (`execvpe`, raw `<unistd.h>`) outside `src/platform.cpp`.
@@ -28,9 +28,10 @@
 ## Product & UI Conventions
 
 - Keep `wmake` tool-agnostic: do not hardcode JS or CSS toolchains (Tailwind, esbuild, Sass, etc.). Run external tools through `package.json` hooks (`wmake:pre` and `wmake:post`).
-- Keep template tags under the `<wm-*>` prefix (`<wm-md>`, `<wm-toc>`, `<wm-meta>`, `<wm-comp>`, `<wm-comp-body>`, `<wm-slot>`, `<wm-iter>`, `<wm-getenv>`, `<wm-fetch>`, `<wm-if>`, `<wm-else>`).
+- Keep template tags under the `<wm-*>` prefix (`<wm-md>`, `<wm-toc>`, `<wm-meta>`, `<wm-comp>`, `<wm-comp-body>`, `<wm-slot>`, `<wm-iter>`, `<wm-emit>`, `<wm-getenv>`, `<wm-fetch>`, `<wm-if>`, `<wm-else>`).
 - For FTXUI screens: use standard terminal colors (no custom RGB palettes or gradients), fixed panel dimensions so redraws do not jump, no outer rounded border wire, `◉`/`○` and `▣`/`☐` choice markers, underlined inputs, and borderless inverted block buttons.
 - Keep the embedded user guides (`templates/blog/src/pages/blog/user-guide.md` and `templates/full/src/pages/blog/user-guide.md`) identical and focused on site authors (CLI usage and templating only, not CMake, C++, or internals).
+- Maintain `skills/wmake/SKILL.md` as the authoritative agent reference for using `wmake`. Whenever you add, change, or remove CLI flags, routing rules, frontmatter keys, `<wm-*>` tags, syntax highlighting, or `<style>`/`<script>` behavior, update `skills/wmake/SKILL.md` (and both embedded user guides) in the same task.
 
 ## Scope & Testing
 
@@ -39,6 +40,7 @@
 
 ## Finishing a Task
 
+- Update `skills/wmake/SKILL.md` (and both embedded user guides) if user-facing `wmake` behavior changed.
 - Format changed C++ files with `clang-format`.
 - Run `clang-tidy -p build/debug` and resolve any warnings in project code.
 - Run `ctest --preset debug` and confirm all tests pass.

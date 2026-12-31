@@ -6,11 +6,31 @@
     </p>
   </header>
   <div class="flex flex-wrap gap-2">
-    <wm-iter type="tags" scope="site" sort="-tag_count">
-      <a href="<wm-meta key='tag_url' />" class="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-3.5 py-1.5 text-sm font-medium text-zinc-700 transition hover:border-zinc-400 hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:text-white">
-        <span>#<wm-meta key="tag" /></span>
-        <span class="text-xs text-zinc-400 dark:text-zinc-500">(<wm-meta key="tag_count" />)</span>
+    <wm-iter src="/" depth="0" group="tags" sort="-item_count">
+      <a href="/tags/<wm-meta key='slug' />/" class="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-zinc-50 px-3.5 py-1.5 text-sm font-medium text-zinc-700 transition hover:border-zinc-400 hover:text-zinc-950 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-600 dark:hover:text-white">
+        <span>#<wm-meta key="value" /></span>
+        <span class="text-xs text-zinc-400 dark:text-zinc-500">(<wm-meta key="item_count" />)</span>
       </a>
+      <wm-emit slug="<wm-meta key='slug' />">
+        <wm-comp src="/base.html" title="#<wm-meta key='value' /> - __WM_SITE_TITLE__" desc="Posts tagged <wm-meta key='value' />">
+          <a href="/tags/" class="mb-6 inline-flex items-center text-sm text-zinc-500 transition hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100">
+            &larr; All tags
+          </a>
+          <header class="mb-8">
+            <h1 class="text-3xl font-bold tracking-tight text-zinc-950 dark:text-white">
+              #<wm-meta key="value" />
+            </h1>
+            <p class="mt-2 text-sm text-zinc-600 dark:text-zinc-400">
+              <wm-meta key="item_count" /> post(s) tagged with #<wm-meta key="value" />.
+            </p>
+          </header>
+          <div class="flex flex-col gap-3">
+            <wm-iter src="/" depth="0" where="tags" cond="contains" value="<wm-meta key='value' />" sort="-date">
+              <wm-comp src="/blog/card.html" />
+            </wm-iter>
+          </div>
+        </wm-comp>
+      </wm-emit>
     </wm-iter>
   </div>
 </wm-comp>

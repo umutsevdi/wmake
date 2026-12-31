@@ -25,9 +25,9 @@
   </wm-if>
   <wm-if cond="exist" type="page" key="tags">
     <div class="mt-3 flex flex-wrap gap-1.5">
-      <wm-iter type="tags">
-        <a href="<wm-meta key='tag_url' />" class="rounded-full border border-zinc-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-zinc-600 transition hover:border-zinc-400 hover:text-zinc-950 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:border-zinc-500 dark:hover:text-white">
-          #<wm-meta key="tag" />
+      <wm-iter type="split" key="tags">
+        <a href="/tags/<wm-meta key='slug' />/" class="rounded-full border border-zinc-200 bg-white px-2.5 py-0.5 text-[11px] font-medium text-zinc-600 transition hover:border-zinc-400 hover:text-zinc-950 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:border-zinc-500 dark:hover:text-white">
+          #<wm-meta key="value" />
         </a>
       </wm-iter>
     </div>
