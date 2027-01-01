@@ -26,23 +26,28 @@ namespace {
         PHASE_POST,
     };
 
-    constexpr std::string_view PRE_SUFFIX        = "[pre]";
-    constexpr std::string_view POST_SUFFIX       = "[post]";
+    constexpr std::string_view PRE_MARKER        = "[pre]";
+    constexpr std::string_view POST_MARKER       = "[post]";
     constexpr std::string_view MANIFEST_FILENAME = ".wmake-manifest";
 
     FilePhase detect_phase(
         std::string_view stem, std::string_view& stripped_stem) noexcept
     {
-        if (stem.ends_with(PRE_SUFFIX)) {
-            stripped_stem = stem.substr(0, stem.size() - PRE_SUFFIX.size());
+        if (stem.starts_with(PRE_MARKER)) {
+            stripped_stem = stem.substr(PRE_MARKER.size());
             return PHASE_PRE;
         }
-        if (stem.ends_with(POST_SUFFIX)) {
-            stripped_stem = stem.substr(0, stem.size() - POST_SUFFIX.size());
+        if (stem.starts_with(POST_MARKER)) {
+            stripped_stem = stem.substr(POST_MARKER.size());
             return PHASE_POST;
         }
         stripped_stem = stem;
         return PHASE_MAIN;
+    }
+
+    bool has_legacy_phase_suffix(std::string_view stem) noexcept
+    {
+        return stem.ends_with(PRE_MARKER) || stem.ends_with(POST_MARKER);
     }
 
     PackageInfo inspect_package_json(std::string_view json)
@@ -499,6 +504,17 @@ std::expected<void, std::string> DiscoverStage::run(BuildContext& ctx)
 
         std::string_view stripped_stem;
         const FilePhase phase = detect_phase(stem, stripped_stem);
+
+        if (has_legacy_phase_suffix(stem)) {
+            const std::string_view marker
+                = stem.ends_with(PRE_MARKER) ? PRE_MARKER : POST_MARKER;
+            return std::unexpected(std::format(
+                "Phase file 'src/pages/{}' uses the old '<name>{}' suffix; "
+                "the marker must come first.\n  hint: Rename it to "
+                "'{}{}{}'.",
+                rel.generic_string(), marker, marker,
+                stem.substr(0, stem.size() - marker.size()), ext));
+        }
 
         if (phase == PHASE_PRE || phase == PHASE_POST) {
             if (stripped_stem.empty()) {

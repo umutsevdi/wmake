@@ -17,7 +17,7 @@ site/
     ├── comp/          # reusable HTML layouts and components
     └── pages/         # pages, colocated markdown, and feeds
         ├── index.html
-        ├── sitemap[post].xml
+        ├── [post]sitemap.xml
         └── blog/
             ├── [each].html
             ├── [list].html

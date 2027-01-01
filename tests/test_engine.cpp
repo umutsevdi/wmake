@@ -772,7 +772,7 @@ TEST_CASE("date format, negated conds, missing warnings, escaped quotes, "
             make_doc("blog/a.html", { { "title", "A" } }),
         };
         wm::RenderContext post_ctx { post_docs, comps, "blog", nullptr,
-            &warnings, wm::ESCAPE_HTML, "src/pages/blog/rss[post].xml", site };
+            &warnings, wm::ESCAPE_HTML, "src/pages/blog/[post]rss.xml", site };
         post_ctx.phase      = wm::RENDER_POST;
         const auto post_res = wm::render_html_template(
             "<wm-iter><wm-meta key=\"title\" /></wm-iter>", post_ctx);

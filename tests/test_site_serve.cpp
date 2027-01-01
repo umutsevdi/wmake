@@ -63,14 +63,14 @@ TEST_CASE("build_site integrates static, comp, pages, [each], [list], [pre], "
     write_file(site / "src/pages/blog/sub/deep.md",
         "---\ntitle: Deep\ndate: 2026-01-03\n---\nDeep body\n");
 
-    write_file(site / "src/pages/sources[pre].txt",
+    write_file(site / "src/pages/[pre]sources.txt",
         "<wm-iter src=\".\" depth=\"0\" accept=\"*\"><wm-meta key=\"url\" "
         "/>\n</wm-iter>");
-    write_file(site / "src/pages/sitemap[post].xml",
+    write_file(site / "src/pages/[post]sitemap.xml",
         "<urlset><wm-iter src=\".\" depth=\"0\" accept=\"*.html\">"
         "<loc>https://example.com<wm-meta key=\"url\" /></loc>"
         "</wm-iter></urlset>");
-    write_file(site / "src/pages/blog/rss[post].xml",
+    write_file(site / "src/pages/blog/[post]rss.xml",
         "<rss><wm-iter src=\".\" depth=\"1\" accept=\"*.html\" "
         "ignore=\"index.html\">"
         "<item><title><wm-meta key=\"title\" /></title>"
@@ -122,8 +122,31 @@ TEST_CASE("build_site integrates static, comp, pages, [each], [list], [pre], "
     CHECK(rss.contains("<title>First</title>"));
     CHECK(rss.contains("<desc>Post Summary</desc>"));
 
-    write_file(site / "src/pages/index[post].html", "<h1>Dup</h1>");
+    write_file(site / "src/pages/[post]index.html", "<h1>Dup</h1>");
     CHECK_FALSE(wm::build_site(opts).has_value());
+}
+
+TEST_CASE("legacy phase suffix <name>[post] is rejected with a rename hint")
+{
+    const TempDir root("wmake_test_site_legacy_suffix");
+    const auto site = root.path / "site";
+    const auto out  = root.path / "out";
+
+    write_file(site / "src/pages/index.html", "<h1>Home</h1>");
+    write_file(site / "src/pages/sitemap[post].xml", "<urlset />");
+
+    wm::BuildOptions opts;
+    opts.input_dir  = site;
+    opts.output_dir = out;
+
+    const auto result = wm::build_site(opts);
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error().message.contains("src/pages/sitemap[post].xml"));
+    CHECK(result.error().message.contains("[post]sitemap.xml"));
+
+    std::filesystem::remove(site / "src/pages/sitemap[post].xml");
+    write_file(site / "src/pages/[post]sitemap.xml", "<urlset />");
+    REQUIRE(wm::build_site(opts).has_value());
 }
 
 TEST_CASE("missing substitutions emit warnings without failing the build")
@@ -217,7 +240,7 @@ TEST_CASE("heading anchors, wm-toc, reading_time, drafts, prev/next, "
         "</wm-emit>"
         "</wm-iter></ul>");
 
-    write_file(site / "src/pages/sitemap[post].xml",
+    write_file(site / "src/pages/[post]sitemap.xml",
         "<urls><wm-iter src=\".\" depth=\"0\" accept=\"*.html\">"
         "<u href=\"<wm-meta key='url' />\" />"
         "</wm-iter></urls>");
@@ -410,11 +433,11 @@ TEST_CASE("init_project scaffolds and builds all embedded templates cleanly")
         CHECK(index_html.contains("property=\"og:title\""));
         CHECK(index_html.contains("name=\"twitter:card\""));
 
-        if (std::filesystem::exists(dir / "src/pages/sitemap[post].xml")) {
+        if (std::filesystem::exists(dir / "src/pages/[post]sitemap.xml")) {
             CHECK(read_all(dir / "out/sitemap.xml")
                     .contains("<loc>https://example.test/"));
         }
-        if (std::filesystem::exists(dir / "src/pages/rss[post].xml")) {
+        if (std::filesystem::exists(dir / "src/pages/[post]rss.xml")) {
             const std::string rss = read_all(dir / "out/rss.xml");
             CHECK(rss.contains("<item>"));
             CHECK(rss.contains("<pubDate>"));
@@ -577,7 +600,7 @@ TEST_CASE("html frontmatter, slug override, url rejection, decoupled [each], "
         "---\n"
         "Deep dive.\n");
 
-    write_file(site / "src/pages/sitemap[post].xml",
+    write_file(site / "src/pages/[post]sitemap.xml",
         "<wm-iter src=\"/\" depth=\"0\" accept=\"*.html\">"
         "[<wm-meta key=\"title\" default=\"\" />|<wm-meta key=\"url\" />]"
         "</wm-iter>");
@@ -966,7 +989,7 @@ TEST_CASE("wm-iter where/cond/value, group, split, and wm-emit work uniformly "
         "</wm-emit>"
         "</wm-iter></ul></wm-comp>\n");
 
-    write_file(site / "src/pages/feeds[post].xml",
+    write_file(site / "src/pages/[post]feeds.xml",
         "<feeds><wm-iter src=\"/blog\" depth=\"1\" accept=\"*.html\" "
         "ignore=\"index.html\" group=\"tags\">"
         "<feed name=\"<wm-meta key='slug' />\" />"
@@ -975,7 +998,7 @@ TEST_CASE("wm-iter where/cond/value, group, split, and wm-emit work uniformly "
         "</wm-emit>"
         "</wm-iter></feeds>\n");
 
-    write_file(site / "src/pages/sitemap[post].xml",
+    write_file(site / "src/pages/[post]sitemap.xml",
         "<urls><wm-iter src=\".\" depth=\"0\" accept=\"*.html\">"
         "<u href=\"<wm-meta key='url' />\" />"
         "</wm-iter></urls>\n");
@@ -1060,7 +1083,7 @@ TEST_CASE(
         "<h1><wm-meta key=\"title\" /></h1><wm-md />");
     write_file(site / "src/pages/blog/post.md",
         "---\ntitle: Hello\ndate: 2024-01-30\n---\nBody\n");
-    write_file(site / "src/pages/rss[post].xml",
+    write_file(site / "src/pages/[post]rss.xml",
         "<rss><wm-iter src=\"blog\" depth=\"1\">"
         "<item><title><wm-meta key=\"title\" /></title>"
         "<pubDate><wm-meta key=\"date\" format=\"rfc822\" /></pubDate></item>"
@@ -1236,7 +1259,7 @@ TEST_CASE("static/ root copy, H1/HTML title fallback, smart typography, "
         "<wm-if cond=\"exist\" key=\"next_url\">"
         "N:<wm-meta key=\"next_url\" />|<wm-meta key=\"next_title\" /></wm-if>"
         "<wm-md />");
-    write_file(site / "src/pages/sitemap[post].xml",
+    write_file(site / "src/pages/[post]sitemap.xml",
         "<map><wm-iter src=\".\" depth=\"0\">"
         "[<wm-meta key=\"url\" />=<wm-meta key=\"title\" default=\"\" />]"
         "</wm-iter></map>");

@@ -27,8 +27,8 @@ my-site/
     └── pages/                  # Public routes, colocated Markdown posts, and [pre]/[post] feeds
         ├── index.html          #   -> /
         ├── about.html          #   -> /about/
-        ├── sitemap[post].xml   #   -> /sitemap.xml
-        ├── rss[post].xml       #   -> /rss.xml
+        ├── [post]sitemap.xml   #   -> /sitemap.xml
+        ├── [post]rss.xml       #   -> /rss.xml
         └── blog/
             ├── [each].html     #   template for *.md in src/pages/blog/
             ├── [list].html     #   -> /blog/
@@ -46,7 +46,7 @@ Other files inside `src/` (such as `src/main.ts` or `src/styles.css`) are ignore
 | `src/pages/about.html` (`slug: company`) | `out/company/index.html` (`/company/`) | `slug:` in frontmatter renames the output path and URL |
 | `src/pages/blog/[each].html` + `post.md` | `out/blog/post/index.html` (`/blog/post/`) | Renders `.md` files in the same folder, or in `[each].html`'s `src:` directory |
 | `src/pages/blog/[list].html` | `out/blog/index.html` (`/blog/`) | Cannot coexist with `index.html`; `paginate="N"` emits `/blog/2/`, `/blog/3/`, ... |
-| `src/pages/sitemap[post].xml` | `out/sitemap.xml` | Runs after main pages and iterates generated files in `out/` |
+| `src/pages/[post]sitemap.xml` | `out/sitemap.xml` | Runs after main pages and iterates generated files in `out/` |
 
 If a `.md` file sits under `src/pages/` without `[each].html` in the same folder, the build fails with an error instead of silently skipping it. Deleting a source file removes its stale output (and empty folders) from `out/` on the next build.
 
@@ -319,11 +319,11 @@ Add `escape="true"` to HTML-escape output. Run `wmake build --offline` to serve 
 
 Builds run in three phases:
 
-1. **`[pre]`**: `<name>[pre].<ext>` runs first; `<wm-iter>` scans `src/pages/` (`accept` defaults to `*.md`).
+1. **`[pre]`**: `[pre]<name>.<ext>` runs first; `<wm-iter>` scans `src/pages/` (`accept` defaults to `*.md`).
 2. **Main**: copies `static/` and renders regular `.html`, `[each].html`, `[list].html`, and `<wm-emit>` pages.
-3. **`[post]`**: `<name>[post].<ext>` runs last, strips `[post]` from the output name, and `<wm-iter>` scans generated artifacts in `out/` (`accept` defaults to `*.html`). Artifacts expose `url` and `slug`, plus preserved frontmatter and computed keys on `.html` pages.
+3. **`[post]`**: `[post]<name>.<ext>` runs last, strips the `[post]` prefix from the output name, and `<wm-iter>` scans generated artifacts in `out/` (`accept` defaults to `*.html`). Artifacts expose `url` and `slug`, plus preserved frontmatter and computed keys on `.html` pages.
 
-**`src/pages/sitemap[post].xml`** -> `out/sitemap.xml`:
+**`src/pages/[post]sitemap.xml`** -> `out/sitemap.xml`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -336,7 +336,7 @@ Builds run in three phases:
 </urlset>
 ```
 
-**`src/pages/rss[post].xml`** -> `out/rss.xml`:
+**`src/pages/[post]rss.xml`** -> `out/rss.xml`:
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>

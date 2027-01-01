@@ -36,7 +36,7 @@ wmake skill > ~/.config/agent/wmake/SKILL.md
 
 ## Starting or Migrating an Existing Site
 
-Before writing templates from scratch—even when migrating an existing Astro, Hugo, Eleventy, or HTML site—scaffold a temporary reference project with `wmake init` and read its files to see idiomatic `wmake` structure (`.env`, `base.html`, `[each].html`, `[list].html`, `tags/index.html`, `rss[post].xml`, `sitemap[post].xml`):
+Before writing templates from scratch—even when migrating an existing Astro, Hugo, Eleventy, or HTML site—scaffold a temporary reference project with `wmake init` and read its files to see idiomatic `wmake` structure (`.env`, `base.html`, `[each].html`, `[list].html`, `tags/index.html`, `[post]rss.xml`, `[post]sitemap.xml`):
 
 ```bash
 wmake init /tmp/wmake-ref -y -t blog --title "Ref" --url "https://example.com"
@@ -87,7 +87,7 @@ Other files inside `src/` (e.g. `src/main.ts`, `src/styles.css`) are ignored by 
 | `src/pages/404.html` | `out/404.html` | `/404.html` | Kept at root (no folder wrapper) |
 | `src/pages/blog/[each].html` + `post.md` | `out/blog/post/index.html` | `/blog/post/` | Renders every `.md` in the same folder, or in the `[each].html` `src:` directory |
 | `src/pages/blog/[list].html` | `out/blog/index.html` | `/blog/` | Cannot coexist with `index.html` in the same folder; `paginate="N"` emits `/blog/2/`, `/blog/3/`, ... |
-| `src/pages/sitemap[post].xml` | `out/sitemap.xml` | `/sitemap.xml` | `[pre]`/`[post]` stripped from output filename |
+| `src/pages/[post]sitemap.xml` | `out/sitemap.xml` | `/sitemap.xml` | `[pre]`/`[post]` prefix stripped from output filename |
 | `<wm-emit slug="cpp">` (in `src/pages/tags/`) | `out/tags/cpp/index.html` | `/tags/cpp/` | Standalone emitted file; `path="..."` writes an exact path under `out/` |
 
 Stale files in `out/` not produced by the current build are pruned automatically (along with empty directories). Two sources resolving to the same output path fail the build with `Duplicate output path`.
@@ -333,9 +333,9 @@ Both `src/comp/` components and `src/pages/` pages can co-locate `<style>` and `
 Execution order during `wmake build`:
 
 1. `npm install` (only if `package.json` has `dependencies`/`devDependencies` and `node_modules/` is missing) and `npm run wmake:pre` (if defined), skipped with `--no-npm`.
-2. **`[pre]` phase**: `<name>[pre].<ext>` runs first; `<wm-iter>` scans `src/pages/` (`accept` defaults to `*.md`).
+2. **`[pre]` phase**: `[pre]<name>.<ext>` runs first; `<wm-iter>` scans `src/pages/` (`accept` defaults to `*.md`).
 3. **Main phase**: copies `static/` and renders regular `.html`, `[each].html`, `[list].html`, and `<wm-emit>` pages.
-4. **`[post]` phase**: `<name>[post].<ext>` runs last; `<wm-iter>` scans generated artifacts in `out/` (`accept` defaults to `*.html`).
+4. **`[post]` phase**: `[post]<name>.<ext>` runs last; `<wm-iter>` scans generated artifacts in `out/` (`accept` defaults to `*.html`).
 5. Stale files and empty directories in `out/` are pruned.
 6. `npm run wmake:post` (if defined), skipped with `--no-npm`.
 

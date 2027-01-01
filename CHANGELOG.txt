@@ -36,6 +36,9 @@ and Twitter Card meta tags, formatted post dates, and RFC 822 RSS `<pubDate>`.
 - Added custom HTTP `headers="..."` on `<wm-fetch>`.
 - Added `<wm-iter ... require="N">` to fail the build loudly when fewer than
 `N` items match across `files`, `group`, `split`, and `json` modes.
+- **Breaking:** renamed build-phase files from a suffix (`sitemap[post].xml`) to
+a prefix (`[post]sitemap.xml`) so they sort alongside `[each].html` and
+`[list].html`. The old suffix form now fails the build with a rename hint.
 
 -------------------------------------------------------------------------------
 0.1.0 - 2026-12-28
